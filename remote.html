@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="tr" data-api="3">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1a0b2e">
+<title>Karaoke Kumanda</title>
+<style>
+  :root { --bg:#120822; --card:#22123a; --card2:#2d1a4b; --text:#f3eefc; --muted:#a99cc4; --acc:#ffd54f; --acc2:#ff5c8a; --ok:#4cd98a; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font-family:-apple-system,system-ui,sans-serif; background:var(--bg); color:var(--text);
+         padding:max(12px, env(safe-area-inset-top)) 12px calc(90px + env(safe-area-inset-bottom)); }
+  h1 { font-size:20px; margin:4px 2px 12px; display:flex; align-items:center; gap:8px; }
+  .dot { width:9px; height:9px; border-radius:50%; background:#666; display:inline-block; }
+  .dot.on { background:var(--ok); }
+  .card { background:var(--card); border-radius:16px; padding:12px; margin-bottom:12px; }
+  .now { display:flex; gap:12px; align-items:center; }
+  .now img { width:96px; height:54px; border-radius:8px; object-fit:cover; background:#000; flex:none; }
+  .now .t { font-weight:600; font-size:15px; line-height:1.25; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .now .s { color:var(--muted); font-size:13px; margin-top:3px; }
+  .bar { height:5px; background:#3c2a5c; border-radius:3px; margin:12px 0 4px; overflow:hidden; }
+  .bar > div { height:100%; width:0; background:linear-gradient(90deg,var(--acc2),var(--acc)); }
+  .times { display:flex; justify-content:space-between; color:var(--muted); font-size:12px; }
+  .row { display:flex; gap:8px; margin-top:10px; }
+  .row button { flex:1; }
+  button { border:0; border-radius:12px; background:var(--card2); color:var(--text); font-size:16px; padding:12px 6px; font-weight:600; }
+  button:active { transform:scale(.96); opacity:.85; }
+  button.main { background:var(--acc); color:#241300; }
+  button.pink { background:var(--acc2); color:#fff; }
+  .lbl { color:var(--muted); font-size:13px; display:flex; align-items:center; justify-content:center; min-width:62px; }
+  .pv { font-weight:700; color:var(--acc); }
+  input[type=search], input[type=text] { width:100%; border:0; border-radius:12px; background:#0d0619; color:var(--text);
+         font-size:17px; padding:13px 14px; outline:none; }
+  .searchrow { display:flex; gap:8px; }
+  .searchrow input { flex:1; }
+  .opts { display:flex; justify-content:space-between; align-items:center; margin-top:10px; color:var(--muted); font-size:14px; gap:10px; }
+  .opts label { display:flex; align-items:center; gap:6px; white-space:nowrap; }
+  .opts input[type=text] { font-size:15px; padding:9px 12px; }
+  .sugg { margin-top:6px; }
+  .sugg div { padding:10px 12px; border-bottom:1px solid #2f1f4a; font-size:15px; }
+  .item { display:flex; gap:10px; padding:10px 0; border-bottom:1px solid #2f1f4a; align-items:center; }
+  .item:last-child { border-bottom:0; }
+  .item img { width:112px; height:63px; border-radius:8px; object-fit:cover; flex:none; background:#000; }
+  .item .info { flex:1; min-width:0; }
+  .item .t { font-size:14px; font-weight:600; line-height:1.25; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .item .s { color:var(--muted); font-size:12px; margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .acts { display:flex; gap:6px; margin-top:7px; }
+  .acts button { font-size:13px; padding:8px 9px; border-radius:9px; }
+  .qbtn { display:flex; flex-direction:column; gap:6px; }
+  .qbtn button { font-size:14px; padding:8px 11px; }
+  .sec { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:2px 2px 8px; display:flex; justify-content:space-between; }
+  .empty { color:var(--muted); text-align:center; padding:14px; font-size:14px; }
+  .toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%) translateY(120px);
+           background:var(--ok); color:#06210f; padding:12px 18px; border-radius:24px; font-weight:700; transition:transform .25s; z-index:9; max-width:90%; text-align:center; }
+  .toast.show { transform:translateX(-50%) translateY(0); }
+  .toast.err { background:var(--acc2); color:#fff; }
+  .spin { text-align:center; padding:18px; color:var(--muted); }
+  .tabs { position:fixed; left:0; right:0; bottom:0; display:flex; background:#1a0d30; padding:8px 10px calc(8px + env(safe-area-inset-bottom)); gap:8px; border-top:1px solid #2f1f4a; }
+  .tabs button { flex:1; background:transparent; color:var(--muted); font-size:14px; padding:8px; }
+  .tabs button.on { background:var(--card2); color:var(--text); }
+  .badge { background:var(--acc2); color:#fff; border-radius:10px; padding:1px 7px; font-size:12px; margin-left:4px; }
+  .hidden { display:none !important; }
+  .upd { background:#123b27; border:1px solid var(--ok); }
+  .upd .t { font-weight:700; }
+  .slider { display:flex; align-items:center; gap:10px; margin-top:12px; font-size:14px; color:var(--muted); }
+  .slider input { flex:1; accent-color:var(--acc2); height:28px; }
+  .slider .pv { min-width:42px; text-align:right; }
+  .info { font-size:12px; color:var(--muted); margin-top:6px; text-align:center; min-height:14px; }
+  .foot { text-align:center; color:#6f6290; font-size:12px; margin:8px 0 4px; }
+  .foot a { color:#a99cc4; }
+  .lyrhead { font-size:14px; color:var(--muted); margin-bottom:8px; }
+  .lyrhead b { color:var(--text); }
+  #lyr div { padding:7px 4px; font-size:18px; line-height:1.35; color:#cfc4e6; border-radius:8px; transition:all .2s; }
+  #lyr div.cur { color:var(--acc); font-weight:700; font-size:21px; background:#2d1a4b; }
+  #lyr div.past { color:#7d7097; }
+  .tag { font-size:11px; padding:2px 7px; border-radius:8px; background:var(--ok); color:#06210f; font-weight:700; margin-left:6px; }
+  .tag.no { background:#5a4a75; color:#ddd; }
+</style>
+</head>
+<body>
+<h1><span>🎤 Karaoke</span><span class="dot" id="dot"></span></h1>
+
+<div class="card upd hidden" id="updCard">
+  <div class="t" id="updTitle">Yeni sürüm hazır</div>
+  <div class="s" id="updNotes" style="font-size:13px;color:#bfe9cf;margin:4px 0 8px"></div>
+  <div class="row" style="margin-top:4px"><button class="main" id="updBtn" onclick="doUpdate()">⬆ Güncelle</button></div>
+  <div class="info" id="updStatus" style="color:#bfe9cf"></div>
+</div>
+
+<div class="card" id="nowCard">
+  <div class="now">
+    <img id="nowImg" alt="">
+    <div style="min-width:0;flex:1">
+      <div class="t" id="nowTitle">Şu an çalan yok</div>
+      <div class="s" id="nowSub">Aşağıdan şarkı ara ve ekle</div>
+    </div>
+  </div>
+  <div class="bar"><div id="prog"></div></div>
+  <div class="times"><span id="pos">0:00</span><span id="dur">0:00</span></div>
+  <div class="row">
+    <button onclick="cmd('seek',-10)">⏪ 10</button>
+    <button class="main" id="ppBtn" onclick="cmd('pause')">⏯</button>
+    <button onclick="cmd('seek',10)">10 ⏩</button>
+    <button class="pink" onclick="cmd('next')">⏭ Sonraki</button>
+  </div>
+  <div class="row">
+    <button onclick="cmd('pitch',-1)">♭</button>
+    <div class="lbl" onclick="cmd('pitch',0)">Ton&nbsp;<span class="pv" id="pitch">0</span></div>
+    <button onclick="cmd('pitch',1)">♯</button>
+    <button onclick="cmd('volume',-1)">🔉</button>
+    <button onclick="cmd('volume',1)">🔊</button>
+    <button onclick="cmd('restart')">↺</button>
+  </div>
+  <div class="row">
+    <button id="lyrBtn" onclick="cmd('lyrics', state && state.lyricsOn ? 0 : 1)">📝 Söz</button>
+    <button onclick="cmd('offset',-500)" title="Sözler önde gidiyorsa">⏪ Söz</button>
+    <div class="lbl" onclick="cmd('offset',0)"><span class="pv" id="offs">0.0s</span></div>
+    <button onclick="cmd('offset',500)" title="Sözler geride kalıyorsa">Söz ⏩</button>
+    <button id="autoBtn" onclick="cmd('autosync', 1)">Oto</button>
+  </div>
+  <div class="info" id="syncInfo"></div>
+  <div class="slider">🎙 Vokal azalt
+    <input type="range" id="vocal" min="0" max="100" step="10" value="0">
+    <span class="pv" id="vocalV">Kapalı</span>
+  </div>
+</div>
+
+<div id="pageSearch">
+  <div class="card">
+    <div class="searchrow">
+      <input type="search" id="q" placeholder="Şarkı veya sanatçı ara…" autocomplete="off" enterkeyhint="search">
+      <button class="main" onclick="search()" style="flex:none;padding:12px 16px">Ara</button>
+    </div>
+    <div class="sugg" id="sugg"></div>
+    <div class="opts">
+      <label><input type="checkbox" id="kara"> "karaoke" ekle</label>
+      <input type="text" id="singer" placeholder="Söyleyen (isim)" style="max-width:52%">
+    </div>
+  </div>
+  <div class="card hidden" id="resCard"><div id="results"></div></div>
+</div>
+
+<div id="pageQueue" class="hidden">
+  <div class="card">
+    <div class="sec"><span>Sıradaki şarkılar</span><span onclick="clearQueue()" style="color:var(--acc2)">Temizle</span></div>
+    <div id="queue"></div>
+  </div>
+  <div class="row" style="margin-bottom:12px"><button onclick="cmd('stop')">⏹ Çalmayı durdur</button></div>
+</div>
+
+<div id="pageLyrics" class="hidden">
+  <div class="card">
+    <div class="lyrhead" id="lyrHead">Şarkı çalınca sözler burada görünür</div>
+    <div id="lyr"></div>
+  </div>
+  <div class="card">
+    <div class="sec"><span>Yanlış ya da bulunamadı mı? Sözü ara</span></div>
+    <div class="searchrow">
+      <input type="search" id="lq" placeholder="Sanatçı ve şarkı adı" autocomplete="off" enterkeyhint="search">
+      <button class="main" onclick="lyrSearch()" style="flex:none;padding:12px 16px">Ara</button>
+    </div>
+    <div id="lres"></div>
+  </div>
+</div>
+
+<div class="foot"><span id="ver"></span> • <a href="#" onclick="checkUpdate();return false">Güncellemeleri kontrol et</a></div>
+
+<div class="tabs">
+  <button class="on" id="tabS" onclick="tab('S')">🔍 Ara</button>
+  <button id="tabL" onclick="tab('L')">🎤 Sözler</button>
+  <button id="tabQ" onclick="tab('Q')">📋 Sıra <span class="badge hidden" id="qCount">0</span></button>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let state = null, lastResults = [], suggTimer = null, toastTimer = null, curTab = 'S';
+let lyricsId = -1, lyricLines = [], lastIdx = -2, lqTouched = false;
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = ms => { const s = Math.max(0, Math.floor(ms/1000)); return Math.floor(s/60) + ':' + String(s%60).padStart(2,'0'); };
+const fmtSec = s => s > 0 ? fmt(s*1000) : '';
+
+function toast(msg, err) {
+  const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : '');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = 'toast' + (err ? ' err' : ''), 1800);
+}
+
+async function api(path, params) {
+  const qs = params ? '?' + new URLSearchParams(params).toString() : '';
+  const r = await fetch(path + qs, { method: path.startsWith('/api/search') || path.startsWith('/api/suggest') || path === '/api/state' ? 'GET' : 'POST', cache: 'no-store' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || ('Hata ' + r.status));
+  return j;
+}
+
+function tab(t) {
+  $('pageSearch').classList.toggle('hidden', t !== 'S');
+  $('pageQueue').classList.toggle('hidden', t !== 'Q');
+  $('pageLyrics').classList.toggle('hidden', t !== 'L');
+  $('tabS').classList.toggle('on', t === 'S');
+  $('tabQ').classList.toggle('on', t === 'Q');
+  $('tabL').classList.toggle('on', t === 'L');
+  curTab = t; lastIdx = -2;
+  if (t === 'L' && state) renderLyrics(state);
+}
+
+async function cmd(c, v) {
+  try { render(await api('/api/cmd', { c, v: v ?? '' })); }
+  catch (e) { toast('Bağlantı hatası', true); }
+}
+
+function render(s) {
+  state = s;
+  $('dot').classList.add('on');
+  const cur = s.current;
+  $('nowTitle').textContent = cur ? cur.title : 'Şu an çalan yok';
+  const statusTxt = { loading:'Yükleniyor…', paused:'Duraklatıldı', error:'Hata — sonrakine geçiliyor', playing:'Çalıyor', idle:'' }[s.status] || '';
+  $('nowSub').textContent = cur ? ((cur.singer ? '🎤 ' + cur.singer + ' • ' : '') + statusTxt) : 'Aşağıdan şarkı ara ve ekle';
+  if (cur) { if ($('nowImg').dataset.id !== cur.id) { $('nowImg').src = cur.thumb; $('nowImg').dataset.id = cur.id; } $('nowImg').style.visibility = 'visible'; }
+  else { $('nowImg').style.visibility = 'hidden'; $('nowImg').dataset.id = ''; }
+  $('prog').style.width = (s.duration > 0 ? Math.min(100, s.position / s.duration * 100) : 0) + '%';
+  $('pos').textContent = fmt(s.position); $('dur').textContent = fmt(s.duration);
+  $('ppBtn').textContent = s.status === 'playing' ? '⏸' : '▶';
+  $('pitch').textContent = (s.pitch > 0 ? '+' : '') + s.pitch;
+  $('lyrBtn').textContent = s.lyricsOn ? '📝 Söz açık' : '📝 Söz kapalı';
+  $('lyrBtn').classList.toggle('main', !!s.lyricsOn);
+  $('offs').textContent = (s.lyricsOffset > 0 ? '+' : '') + (s.lyricsOffset / 1000).toFixed(1) + 's';
+  renderLyrics(s);
+  renderExtras(s);
+  const n = s.queue.length;
+  $('qCount').textContent = n; $('qCount').classList.toggle('hidden', n === 0);
+  $('queue').innerHTML = n === 0 ? '<div class="empty">Sıra boş</div>' : s.queue.map((q, i) => `
+    <div class="item">
+      <img src="${esc(q.thumb)}" loading="lazy" alt="">
+      <div class="info"><div class="t">${i+1}. ${esc(q.title)}</div>
+        <div class="s">${q.singer ? '🎤 ' + esc(q.singer) + ' • ' : ''}${esc(fmtSec(q.duration))}</div></div>
+      <div class="qbtn">
+        ${i > 0 ? `<button onclick="cmd('top',${i})">⤒</button>` : ''}
+        <button onclick="cmd('remove',${i})">✕</button>
+      </div>
+    </div>`).join('');
+}
+
+async function renderLyrics(s) {
+  if (!lqTouched && document.activeElement !== $('lq')) $('lq').value = s.lyricsQuery || '';
+  let head;
+  if (!s.current) head = 'Şarkı çalınca sözler burada görünür';
+  else if (s.lyricsStatus === 'searching') head = 'Sözler aranıyor…';
+  else if (s.lyricsStatus === 'notfound') head = 'Bu şarkının sözü bulunamadı. Aşağıdan arayıp seçebilirsin.';
+  else if (s.lyricsTitle) head = '<b>' + esc(s.lyricsTitle) + '</b>' + (s.lyricsSynced ? '<span class="tag">zamanlı</span>' : '<span class="tag no">zamansız</span>');
+  else head = '';
+  $('lyrHead').innerHTML = head;
+  if (s.lyricsId !== lyricsId) {
+    lyricsId = s.lyricsId; lastIdx = -2; lyricLines = []; lqTouched = false;
+    $('lyr').innerHTML = '';
+    if (s.lyricsId) {
+      try {
+        const j = await api('/api/lyrics');
+        if (j.lyrics && j.lyrics.id === lyricsId) {
+          lyricLines = j.lyrics.lines;
+          $('lyr').innerHTML = lyricLines.map((l, i) => `<div data-i="${i}">${esc(l.text) || '♪'}</div>`).join('');
+        }
+      } catch (e) {}
+    }
+  }
+  if (curTab !== 'L' || s.lyricIndex === lastIdx) return;
+  lastIdx = s.lyricIndex;
+  const rows = $('lyr').children;
+  for (let i = 0; i < rows.length; i++) {
+    rows[i].className = i === s.lyricIndex ? 'cur' : (i < s.lyricIndex ? 'past' : '');
+  }
+  const cur = rows[s.lyricIndex];
+  if (cur) cur.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+
+async function lyrSearch() {
+  const q = $('lq').value.trim(); if (!q) return;
+  $('lq').blur();
+  $('lres').innerHTML = '<div class="spin">Aranıyor…</div>';
+  try {
+    const j = await api('/api/lyrics/search', { q });
+    $('lres').innerHTML = j.results.length === 0 ? '<div class="empty">Söz bulunamadı</div>' : j.results.map(r => `
+      <div class="item">
+        <div class="info">
+          <div class="t">${esc(r.artist)} – ${esc(r.track)}${r.synced ? '<span class="tag">zamanlı</span>' : '<span class="tag no">zamansız</span>'}</div>
+          <div class="s">${esc(r.album)}${r.duration ? ' • ' + fmtSec(Math.round(r.duration)) : ''}</div>
+        </div>
+        <div class="qbtn"><button class="main" onclick="lyrPick(${r.id})">Seç</button></div>
+      </div>`).join('');
+  } catch (e) { $('lres').innerHTML = '<div class="empty">Arama başarısız</div>'; }
+}
+
+async function lyrPick(id) {
+  try { render(await api('/api/lyrics/pick', { id })); $('lres').innerHTML = ''; toast('✓ Sözler değişti'); }
+  catch (e) { toast('Sözler alınamadı', true); }
+}
+
+let vocalDragging = false, vocalTimer = null;
+$('vocal').addEventListener('input', () => {
+  vocalDragging = true;
+  const v = +$('vocal').value;
+  $('vocalV').textContent = v === 0 ? 'Kapalı' : '%' + v;
+  clearTimeout(vocalTimer);
+  vocalTimer = setTimeout(() => { cmd('vocal', v); vocalDragging = false; }, 250);
+});
+
+function renderExtras(s) {
+  if (!vocalDragging) {
+    $('vocal').value = s.vocal;
+    $('vocalV').textContent = s.vocal === 0 ? 'Kapalı' : '%' + s.vocal;
+  }
+  $('autoBtn').classList.toggle('main', !!s.autoSync && !s.offsetManual);
+  $('syncInfo').textContent = s.autoSyncInfo || (s.autoSync ? 'Oto senkron açık — şarkı ilerledikçe sözler müziğe oturtulur' : '');
+  const u = s.update || {};
+  $('ver').textContent = 'Sürüm ' + (u.current || '?');
+  $('updCard').classList.toggle('hidden', !u.available);
+  if (u.available) {
+    $('updTitle').textContent = 'Yeni sürüm ' + u.latest + ' hazır (şu an ' + u.current + ')';
+    $('updNotes').textContent = u.notes || '';
+    const st = u.status || '';
+    let txt = '';
+    if (st.startsWith('downloading')) txt = 'TV indiriyor… ' + st.replace('downloading', '').trim();
+    else if (st === 'installing') txt = 'TV ekranında “Install / Yükle”ye bas.';
+    else if (st === 'permission') txt = 'TV ekranında bu uygulamaya izin ver (aç), sonra burada tekrar Güncelle’ye bas.';
+    else if (st.startsWith('error')) txt = 'Hata: ' + st.slice(6);
+    $('updStatus').textContent = txt;
+    $('updBtn').disabled = st.startsWith('downloading');
+  }
+}
+
+async function doUpdate() {
+  try { render(await api('/api/update/install')); toast('Güncelleme indiriliyor'); }
+  catch (e) { toast(e.message || 'Güncellenemedi', true); }
+}
+
+async function checkUpdate() {
+  try {
+    const s = await api('/api/update/check'); render(s);
+    toast(s.update && s.update.available ? 'Yeni sürüm var!' : 'En güncel sürümdesin');
+  } catch (e) { toast('Kontrol edilemedi', true); }
+}
+
+async function poll() {
+  try { render(await api('/api/state')); }
+  catch (e) { $('dot').classList.remove('on'); }
+  setTimeout(poll, 1000);
+}
+
+async function search(text) {
+  let q = (text ?? $('q').value).trim();
+  if (!q) return;
+  $('q').value = q; $('q').blur(); $('sugg').innerHTML = '';
+  if ($('kara').checked && !/karaoke/i.test(q)) q += ' karaoke';
+  $('resCard').classList.remove('hidden');
+  $('results').innerHTML = '<div class="spin">Aranıyor…</div>';
+  try {
+    const j = await api('/api/search', { q });
+    lastResults = j.results;
+    $('results').innerHTML = lastResults.length === 0 ? '<div class="empty">Sonuç bulunamadı</div>' : lastResults.map((r, i) => `
+      <div class="item">
+        <img src="${esc(r.thumb)}" loading="lazy" alt="">
+        <div class="info">
+          <div class="t">${esc(r.title)}</div>
+          <div class="s">${esc(r.channel)}${r.duration > 0 ? ' • ' + fmtSec(r.duration) : ''}</div>
+          <div class="acts">
+            <button class="main" onclick="add(${i},'end')">+ Sıraya</button>
+            <button onclick="add(${i},'next')">Sıradaki</button>
+            <button class="pink" onclick="add(${i},'now')">▶ Şimdi</button>
+          </div>
+        </div>
+      </div>`).join('');
+  } catch (e) {
+    $('results').innerHTML = '<div class="empty">Arama başarısız: ' + esc(e.message) + '</div>';
+  }
+}
+
+async function add(i, mode) {
+  const r = lastResults[i];
+  const singer = $('singer').value.trim();
+  try { localStorage.setItem('singer', singer); } catch (e) {}
+  try {
+    render(await api('/api/add', { id: r.id, title: r.title, channel: r.channel, duration: r.duration, singer, mode }));
+    toast(mode === 'now' ? '▶ Çalınıyor' : mode === 'next' ? '✓ Sıradaki şarkı' : '✓ Sıraya eklendi');
+  } catch (e) { toast('Eklenemedi', true); }
+}
+
+async function clearQueue() {
+  if (state && state.queue.length && confirm('Sıradaki tüm şarkılar silinsin mi?')) cmd('clear');
+}
+
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); search(); } });
+$('q').addEventListener('input', () => {
+  clearTimeout(suggTimer);
+  const q = $('q').value.trim();
+  if (q.length < 2) { $('sugg').innerHTML = ''; return; }
+  suggTimer = setTimeout(async () => {
+    try {
+      const j = await api('/api/suggest', { q });
+      if ($('q').value.trim() !== q) return;
+      $('sugg').innerHTML = j.suggestions.map(s => `<div data-s="${esc(s)}">🔍 ${esc(s)}</div>`).join('');
+    } catch (e) {}
+  }, 300);
+});
+$('lq').addEventListener('input', () => lqTouched = true);
+$('lq').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); lyrSearch(); } });
+$('sugg').addEventListener('click', e => { const d = e.target.closest('[data-s]'); if (d) search(d.dataset.s); });
+try { $('singer').value = localStorage.getItem('singer') || ''; } catch (e) {}
+poll();
+</script>
+</body>
+</html>
