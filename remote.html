@@ -318,6 +318,8 @@ const sepText = j => !j ? '' : ({
   model: 'Yapay zekâ modeli indiriliyor %' + j.progress + ' (sadece bir kez, ~20 MB)',
   download: 'Şarkı indiriliyor %' + j.progress,
   decode: 'Şarkı hazırlanıyor…',
+  search: "YouTube'da karaoke sürümü aranıyor…",
+  match: 'Karaoke sürümü orijinalle karşılaştırılıyor…',
   analyze: 'Vokal ayrıştırılıyor %' + j.progress + (j.speed > 0 ? ' • hız ' + j.speed.toFixed(1) + 'x' : ''),
   done: 'Hazır',
   error: 'Olmadı: ' + j.message
@@ -367,7 +369,7 @@ function renderExtras(s) {
   let vi = '';
   if (s.vocalRemove) {
     const c = s.sep && s.sep.current, n = s.sep && s.sep.next;
-    if (s.instrumental) vi = '✓ Şarkı vokalsiz çalıyor';
+    if (s.instrumental) vi = (c && c.mode === 'youtube') ? '✓ YouTube karaoke sürümü çalıyor' + (c.instTitle ? ' (' + c.instTitle + ')' : '') : '✓ Şarkı vokalsiz çalıyor';
     else if (c) vi = 'Bu şarkı: ' + sepText(c);
     if (n && n.state !== 'done') vi += (vi ? ' • ' : '') + 'Sıradaki: ' + sepText(n);
     else if (n) vi += (vi ? ' • ' : '') + 'Sıradaki hazır';
