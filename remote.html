@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="tr" data-api="3">
+<html lang="tr" data-api="4">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
@@ -67,6 +67,8 @@
   .slider input { flex:1; accent-color:var(--acc2); height:28px; }
   .slider .pv { min-width:42px; text-align:right; }
   .info { font-size:12px; color:var(--muted); margin-top:6px; text-align:center; min-height:14px; }
+  .photo { display:flex; gap:12px; align-items:center; margin-top:12px; }
+  .photo img { width:64px; height:64px; border-radius:50%; object-fit:cover; background:linear-gradient(135deg,#ff5c8a,#7b2ff7); flex:none; }
   .foot { text-align:center; color:#6f6290; font-size:12px; margin:8px 0 4px; }
   .foot a { color:#a99cc4; }
   .lyrhead { font-size:14px; color:var(--muted); margin-bottom:8px; }
@@ -120,10 +122,10 @@
     <button id="autoBtn" onclick="cmd('autosync', 1)">Oto</button>
   </div>
   <div class="info" id="syncInfo"></div>
-  <div class="slider">🎙 Vokal azalt
-    <input type="range" id="vocal" min="0" max="100" step="10" value="0">
-    <span class="pv" id="vocalV">Kapalı</span>
+  <div class="row">
+    <button id="vocBtn" onclick="cmd('vocalremove', state && state.vocalRemove ? 0 : 1)">🎙 Vokali kaldır</button>
   </div>
+  <div class="info" id="vocInfo"></div>
 </div>
 
 <div id="pageSearch">
@@ -136,6 +138,17 @@
     <div class="opts">
       <label><input type="checkbox" id="kara"> "karaoke" ekle</label>
       <input type="text" id="singer" placeholder="Söyleyen (isim)" style="max-width:52%">
+    </div>
+    <div class="photo">
+      <img id="photoImg" alt="">
+      <div style="flex:1">
+        <div style="font-size:13px;color:var(--muted)" id="photoTxt">Söyleyenin fotoğrafı TV'de sol üstte görünür</div>
+        <div class="row" style="margin-top:6px">
+          <button onclick="$('photoIn').click()">📷 Fotoğraf çek</button>
+          <button id="photoDel" onclick="delPhoto()" class="hidden">✕</button>
+        </div>
+      </div>
+      <input type="file" id="photoIn" accept="image/*" capture="user" class="hidden">
     </div>
   </div>
   <div class="card hidden" id="resCard"><div id="results"></div></div>
@@ -297,20 +310,62 @@ async function lyrPick(id) {
   catch (e) { toast('Sözler alınamadı', true); }
 }
 
-let vocalDragging = false, vocalTimer = null;
-$('vocal').addEventListener('input', () => {
-  vocalDragging = true;
-  const v = +$('vocal').value;
-  $('vocalV').textContent = v === 0 ? 'Kapalı' : '%' + v;
-  clearTimeout(vocalTimer);
-  vocalTimer = setTimeout(() => { cmd('vocal', v); vocalDragging = false; }, 250);
+const sepText = j => !j ? '' : ({
+  queued: 'Sırada bekliyor…',
+  model: 'Yapay zekâ modeli indiriliyor %' + j.progress + ' (sadece ilk sefer, ~40 MB)',
+  download: 'Şarkı indiriliyor %' + j.progress,
+  decode: 'Şarkı hazırlanıyor…',
+  analyze: 'Vokal ayrıştırılıyor %' + j.progress,
+  done: 'Hazır',
+  error: 'Olmadı: ' + j.message
+}[j.state] || '');
+
+let photoVer = -1, photoFor = null;
+function singerName() { return $('singer').value.trim(); }
+async function refreshPhoto(force) {
+  const name = singerName();
+  if (!force && photoFor === name) return;
+  photoFor = name;
+  const img = $('photoImg');
+  try {
+    const r = await fetch('/api/photo?' + new URLSearchParams({ singer: name, t: Date.now() }));
+    if (r.ok) { img.src = URL.createObjectURL(await r.blob()); $('photoDel').classList.remove('hidden'); }
+    else { img.removeAttribute('src'); $('photoDel').classList.add('hidden'); }
+  } catch (e) {}
+}
+$('singer').addEventListener('change', () => { try { localStorage.setItem('singer', singerName()); } catch (e) {} refreshPhoto(true); });
+$('photoIn').addEventListener('change', async () => {
+  const file = $('photoIn').files[0]; if (!file) return;
+  toast('Fotoğraf gönderiliyor…');
+  try {
+    const bmp = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
+    const max = 800, sc = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const data = c.toDataURL('image/jpeg', 0.85);
+    const r = await fetch('/api/photo?' + new URLSearchParams({ singer: singerName() }), { method: 'POST', body: data, headers: { 'Content-Type': 'text/plain' } });
+    if (!r.ok) throw new Error();
+    toast('✓ Fotoğraf TV\'ye gönderildi'); refreshPhoto(true);
+  } catch (e) { toast('Fotoğraf gönderilemedi', true); }
+  $('photoIn').value = '';
 });
+async function delPhoto() {
+  try { await api('/api/photo/delete', { singer: singerName() }); toast('Fotoğraf kaldırıldı'); refreshPhoto(true); } catch (e) {}
+}
 
 function renderExtras(s) {
-  if (!vocalDragging) {
-    $('vocal').value = s.vocal;
-    $('vocalV').textContent = s.vocal === 0 ? 'Kapalı' : '%' + s.vocal;
+  $('vocBtn').textContent = s.vocalRemove ? '🎙 Vokal kaldırma: AÇIK' : '🎙 Vokali kaldır (yapay zekâ)';
+  $('vocBtn').classList.toggle('main', !!s.vocalRemove);
+  let vi = '';
+  if (s.vocalRemove) {
+    const c = s.sep && s.sep.current, n = s.sep && s.sep.next;
+    if (s.instrumental) vi = '✓ Şarkı vokalsiz çalıyor';
+    else if (c) vi = 'Bu şarkı: ' + sepText(c);
+    if (n && n.state !== 'done') vi += (vi ? ' • ' : '') + 'Sıradaki: ' + sepText(n);
+    else if (n) vi += (vi ? ' • ' : '') + 'Sıradaki hazır';
   }
+  $('vocInfo').textContent = vi;
+  if (s.photoVersion !== photoVer) { photoVer = s.photoVersion; refreshPhoto(true); }
   $('autoBtn').classList.toggle('main', !!s.autoSync && !s.offsetManual);
   $('syncInfo').textContent = s.autoSyncInfo || (s.autoSync ? 'Oto senkron açık — şarkı ilerledikçe sözler müziğe oturtulur' : '');
   const u = s.update || {};
