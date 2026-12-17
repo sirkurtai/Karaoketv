@@ -1,14 +1,15 @@
 <!DOCTYPE html>
-<html lang="tr" data-api="4">
+<html lang="tr" data-api="5">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#1a0b2e">
 <title>Karaoke Kumanda</title>
 <style>
   :root { --bg:#120822; --card:#22123a; --card2:#2d1a4b; --text:#f3eefc; --muted:#a99cc4; --acc:#ffd54f; --acc2:#ff5c8a; --ok:#4cd98a; }
-  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+  html, body { -webkit-text-size-adjust:100%; }
   body { margin:0; font-family:-apple-system,system-ui,sans-serif; background:var(--bg); color:var(--text);
          padding:max(12px, env(safe-area-inset-top)) 12px calc(90px + env(safe-area-inset-bottom)); }
   h1 { font-size:20px; margin:4px 2px 12px; display:flex; align-items:center; gap:8px; }
@@ -122,9 +123,11 @@
     <button id="autoBtn" onclick="cmd('autosync', 1)">Oto</button>
   </div>
   <div class="info" id="syncInfo"></div>
-  <div class="row">
-    <button id="vocBtn" onclick="cmd('vocalremove', state && state.vocalRemove ? 0 : 1)">🎙 Vokali kaldır</button>
+  <div class="slider">🎙 Vokal kaldırma
+    <input type="range" id="vocal" min="0" max="100" step="10" value="0">
+    <span class="pv" id="vocalV">0</span>
   </div>
+  <div class="info" style="margin-top:0">0 = vokal tam • 100 = vokal tamamen kaldırılmış</div>
   <div class="info" id="vocInfo"></div>
 </div>
 
@@ -229,7 +232,7 @@ function render(s) {
   $('dot').classList.add('on');
   const cur = s.current;
   $('nowTitle').textContent = cur ? cur.title : 'Şu an çalan yok';
-  const statusTxt = { loading:'Yükleniyor…', paused:'Duraklatıldı', error:'Hata — sonrakine geçiliyor', playing:'Çalıyor', idle:'' }[s.status] || '';
+  const statusTxt = { preparing:'Vokalsiz hazırlanıyor' + (s.waitMs > 0 ? ' — ~' + fmt(s.waitMs) + ' sonra başlıyor' : '…'), loading:'Yükleniyor…', paused:'Duraklatıldı', error:'Hata — sonrakine geçiliyor', playing:'Çalıyor', idle:'' }[s.status] || '';
   $('nowSub').textContent = cur ? ((cur.singer ? '🎤 ' + cur.singer + ' • ' : '') + statusTxt) : 'Aşağıdan şarkı ara ve ekle';
   if (cur) { if ($('nowImg').dataset.id !== cur.id) { $('nowImg').src = cur.thumb; $('nowImg').dataset.id = cur.id; } $('nowImg').style.visibility = 'visible'; }
   else { $('nowImg').style.visibility = 'hidden'; $('nowImg').dataset.id = ''; }
@@ -320,7 +323,13 @@ const sepText = j => !j ? '' : ({
   error: 'Olmadı: ' + j.message
 }[j.state] || '');
 
-let photoVer = -1, photoFor = null;
+let photoVer = -1, photoFor = null, vocalDragging = false, vocalTimer = null;
+$('vocal').addEventListener('input', () => {
+  vocalDragging = true;
+  $('vocalV').textContent = $('vocal').value;
+  clearTimeout(vocalTimer);
+  vocalTimer = setTimeout(() => { cmd('vocal', +$('vocal').value); vocalDragging = false; }, 300);
+});
 function singerName() { return $('singer').value.trim(); }
 async function refreshPhoto(force) {
   const name = singerName();
@@ -354,8 +363,7 @@ async function delPhoto() {
 }
 
 function renderExtras(s) {
-  $('vocBtn').textContent = s.vocalRemove ? '🎙 Vokal kaldırma: AÇIK' : '🎙 Vokali kaldır (yapay zekâ)';
-  $('vocBtn').classList.toggle('main', !!s.vocalRemove);
+  if (!vocalDragging) { $('vocal').value = s.vocal; $('vocalV').textContent = s.vocal; }
   let vi = '';
   if (s.vocalRemove) {
     const c = s.sep && s.sep.current, n = s.sep && s.sep.next;
