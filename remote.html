@@ -312,7 +312,7 @@ async function lyrPick(id) {
 
 const sepText = j => !j ? '' : ({
   queued: 'Sırada bekliyor…',
-  model: 'Yapay zekâ modeli indiriliyor %' + j.progress + ' (sadece ilk sefer, ~40 MB)',
+  model: 'Yapay zekâ modeli indiriliyor %' + j.progress + ' (sadece bir kez, ~20 MB)',
   download: 'Şarkı indiriliyor %' + j.progress,
   decode: 'Şarkı hazırlanıyor…',
   analyze: 'Vokal ayrıştırılıyor %' + j.progress + (j.speed > 0 ? ' • hız ' + j.speed.toFixed(1) + 'x' : ''),
@@ -364,7 +364,11 @@ function renderExtras(s) {
     if (n && n.state !== 'done') vi += (vi ? ' • ' : '') + 'Sıradaki: ' + sepText(n);
     else if (n) vi += (vi ? ' • ' : '') + 'Sıradaki hazır';
   }
-  $('vocInfo').textContent = vi;
+  const ms = s.model || '';
+  const mtxt = ms === 'ready' ? 'Yapay zekâ modeli: hazır ✓' :
+    ms === 'downloading' ? 'Yapay zekâ modeli indiriliyor %' + (s.modelProgress || 0) + ' (bir kez)' :
+    ms.startsWith('error') ? 'Model indirilemedi, tekrar denenecek' : '';
+  $('vocInfo').textContent = vi + (mtxt && (s.vocalRemove || ms === 'downloading') ? (vi ? ' • ' : '') + mtxt : '');
   if (s.photoVersion !== photoVer) { photoVer = s.photoVersion; refreshPhoto(true); }
   $('autoBtn').classList.toggle('main', !!s.autoSync && !s.offsetManual);
   $('syncInfo').textContent = s.autoSyncInfo || (s.autoSync ? 'Oto senkron açık — şarkı ilerledikçe sözler müziğe oturtulur' : '');
