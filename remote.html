@@ -82,12 +82,35 @@
   #lyr div { padding:7px 4px; font-size:18px; line-height:1.35; color:#cfc4e6; border-radius:8px; transition:all .2s; }
   #lyr div.cur { color:var(--acc); font-weight:700; font-size:21px; background:#2d1a4b; }
   #lyr div.past { color:#7d7097; }
+  #lyr i.ex { font-size:.72em; opacity:.85; font-weight:400; }
   .tag { font-size:11px; padding:2px 7px; border-radius:8px; background:var(--ok); color:#06210f; font-weight:700; margin-left:6px; }
   .tag.no { background:#5a4a75; color:#ddd; }
+  .tag.me { background:var(--acc); color:#241300; }
+  .crown { font-size:12px; background:var(--acc); color:#241300; border-radius:10px; padding:2px 8px; font-weight:700; }
+  .locked .ctl { opacity:.35; pointer-events:none; }
+  .lockmsg { font-size:13px; color:var(--acc); text-align:center; margin-top:10px; }
+  #queue .item { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; position:relative; transition:background .15s; }
+  #queue .item.can .grip { color:var(--muted); font-size:22px; padding:0 2px; flex:none; }
+  #queue .item.lift { background:var(--card2); border-radius:12px; box-shadow:0 10px 24px rgba(0,0,0,.6); z-index:5; transform-origin:center; transition:none; }
+  #queue .item.dropB { box-shadow:inset 0 -4px 0 var(--acc); }
+  #queue .item.dropT { box-shadow:inset 0 4px 0 var(--acc); }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; z-index:20; padding:24px; }
+  .modal .box { background:var(--card); border-radius:18px; padding:20px; max-width:360px; width:100%; text-align:center; }
+  .modal .box p { color:var(--muted); font-size:14px; line-height:1.4; }
 </style>
 </head>
 <body>
-<h1><span>🎤 Karaoke</span><span class="dot" id="dot"></span></h1>
+<h1><span>🎤 Karaoke</span><span class="dot" id="dot"></span><span class="crown hidden" id="crown">👑 Yönetici</span></h1>
+
+<div class="modal hidden" id="adminAsk">
+  <div class="box">
+    <div style="font-size:34px">👑</div>
+    <div style="font-weight:700;font-size:18px;margin-top:6px">Yöneticiliği devralmak ister misiniz?</div>
+    <p id="adminWhy" style="color:var(--acc)"></p>
+    <p>Yönetici çalan her şarkıyı durdurabilir, sıradaki bütün şarkıları silebilir ve yerlerini değiştirebilir.<br>Hayır dersen şarkı ekleyebilir, kendi şarkılarını yönetebilirsin.</p>
+    <div class="row"><button onclick="answerAdmin(false)">Hayır</button><button class="main" onclick="answerAdmin(true)">Evet, devral</button></div>
+  </div>
+</div>
 
 <div class="card upd hidden" id="updCard">
   <div class="t" id="updTitle">Yeni sürüm hazır</div>
@@ -106,6 +129,8 @@
   </div>
   <div class="bar"><div id="prog"></div></div>
   <div class="times"><span id="pos">0:00</span><span id="dur">0:00</span></div>
+  <div class="lockmsg hidden" id="lockMsg"></div>
+  <div class="ctl">
   <div class="row">
     <button onclick="cmd('seek',-10)">⏪ 10</button>
     <button class="main" id="ppBtn" onclick="cmd('pause')">⏯</button>
@@ -120,7 +145,14 @@
     <button onclick="cmd('volume',1)">🔊</button>
     <button onclick="cmd('restart')">↺</button>
   </div>
-  <div class="row">
+  <div class="row hidden" id="videoRow">
+    <button onclick="cmd('textpos','up')">⬆ Yazı</button>
+    <button onclick="cmd('textpos','auto')" id="tpAuto">Otomatik</button>
+    <button onclick="cmd('textpos','down')">⬇ Yazı</button>
+    <button onclick="cmd('textpos','orig')" id="tpOrig">Orijinal</button>
+  </div>
+  <div class="info hidden" id="videoInfo"></div>
+  <div class="row" id="lyrRow">
     <button id="lyrBtn" onclick="cmd('lyrics', state && state.lyricsOn ? 0 : 1)">📝 Söz</button>
     <button onclick="cmd('offset',-500)" title="Sözler önde gidiyorsa">⏪ Söz</button>
     <div class="lbl" onclick="cmd('offset',0)"><span class="pv" id="offs">0.0s</span></div>
@@ -128,11 +160,15 @@
     <button id="autoBtn" onclick="cmd('autosync', 1)">Oto</button>
   </div>
   <div class="info" id="syncInfo"></div>
+  <div id="vocalBlock">
   <div class="slider">🎙 Vokal kaldırma
     <input type="range" id="vocal" min="0" max="100" step="1" value="0">
     <span class="pv" id="vocalV">0</span>
   </div>
   <div class="info" style="margin-top:0">0 = vokal tam • 100 = vokal tamamen kaldırılmış</div>
+  </div>
+  <div class="row"><button id="videoBtn" onclick="cmd('video', state && state.videoMode ? 0 : 1)">🎬 Videoyu göster</button></div>
+  </div>
   <div class="info" id="vocInfo"></div>
 </div>
 
@@ -164,15 +200,18 @@
 
 <div id="pageQueue" class="hidden">
   <div class="card">
-    <div class="sec"><span>Sıradaki şarkılar</span><span onclick="clearQueue()" style="color:var(--acc2)">Temizle</span></div>
+    <div class="sec"><span>Sıradaki şarkılar</span><span onclick="clearQueue()" style="color:var(--acc2)" id="clearTxt">Temizle</span></div>
+    <div class="info" id="dragHint" style="margin:-2px 0 6px"></div>
     <div id="queue"></div>
   </div>
-  <div class="row" style="margin-bottom:12px"><button onclick="cmd('stop')">⏹ Çalmayı durdur</button></div>
+  <div class="row ctlStop" style="margin-bottom:12px"><button onclick="cmd('stop')">⏹ Çalan şarkıyı durdur</button></div>
 </div>
 
 <div id="pageLyrics" class="hidden">
   <div class="card">
     <div class="lyrhead" id="lyrHead">Şarkı çalınca sözler burada görünür</div>
+    <div class="row hidden" id="srcRow" style="margin:0 0 6px"></div>
+    <div class="info hidden" id="srcNote" style="margin:0 0 8px;color:var(--acc)"></div>
     <div id="lyr"></div>
   </div>
   <div class="card">
@@ -185,6 +224,7 @@
   </div>
 </div>
 
+<div class="row onlyAdmin hidden" style="margin:0 0 10px"><button onclick="releaseAdmin()">👑 Yöneticiliği bırak</button></div>
 <div class="foot"><span id="ver"></span> • <a href="#" onclick="checkUpdate();return false">Güncellemeleri kontrol et</a></div>
 
 <div class="tabs">
@@ -208,8 +248,13 @@ function toast(msg, err) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = 'toast' + (err ? ' err' : ''), 1800);
 }
 
+// every phone gets its own id, kept on the phone
+let CID = '';
+try { CID = localStorage.getItem('cid') || ''; } catch (e) {}
+if (!CID) { CID = Math.random().toString(36).slice(2) + Date.now().toString(36); try { localStorage.setItem('cid', CID); } catch (e) {} }
+
 async function api(path, params) {
-  const qs = params ? '?' + new URLSearchParams(params).toString() : '';
+  const qs = '?' + new URLSearchParams(Object.assign({}, params || {}, { cid: CID })).toString();
   const r = await fetch(path + qs, { method: path.startsWith('/api/search') || path.startsWith('/api/suggest') || path === '/api/state' ? 'GET' : 'POST', cache: 'no-store' });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || ('Hata ' + r.status));
@@ -227,14 +272,46 @@ function tab(t) {
   if (t === 'L' && state) renderLyrics(state);
 }
 
-async function cmd(c, v) {
-  try { render(await api('/api/cmd', { c, v: v ?? '' })); }
-  catch (e) { toast('Bağlantı hatası', true); }
+async function cmd(c, v, extra) {
+  try { render(await api('/api/cmd', Object.assign({ c, v: v ?? '' }, extra || {}))); return true; }
+  catch (e) { toast(e.message && !/fetch|network|load/i.test(e.message) ? e.message : 'Bağlantı hatası', true); return false; }
+}
+
+// ---- manager question: only when nobody is managing (page closed, idle, or given up) ----
+let declinedEpoch = '';
+try { declinedEpoch = localStorage.getItem('adminDeclined') || ''; } catch (e) {}
+function maybeAskAdmin(s) {
+  const me = s.me;
+  if (!me) return;
+  const show = !me.admin && me.adminFree && declinedEpoch !== me.adminEpoch;
+  if (show) $('adminWhy').textContent = me.hasAdmin ? 'Yönetici şu an sayfada değil ya da bir süredir boşta.' : 'Şu an yönetici yok.';
+  $('adminAsk').classList.toggle('hidden', !show);
+}
+async function answerAdmin(yes) {
+  $('adminAsk').classList.add('hidden');
+  if (!yes) {
+    declinedEpoch = (state && state.me && state.me.adminEpoch) || '';
+    try { localStorage.setItem('adminDeclined', declinedEpoch); } catch (e) {}
+    return;
+  }
+  if (await cmd('admin', 1)) toast('👑 Artık yöneticisin');
+}
+async function releaseAdmin() {
+  if (confirm('Yöneticiliği bırakmak istiyor musun? Başka biri devralabilir.') && await cmd('admin', 0)) toast('Yöneticiliği bıraktın');
 }
 
 function render(s) {
   state = s;
   $('dot').classList.add('on');
+  const me = s.me || { admin: false, canControl: true };
+  maybeAskAdmin(s);
+  $('crown').classList.toggle('hidden', !me.admin);
+  const locked = !!s.current && !me.canControl;
+  $('nowCard').classList.toggle('locked', locked);
+  $('lockMsg').classList.toggle('hidden', !locked);
+  if (locked) $('lockMsg').textContent = '🔒 Bu şarkıyı ' + (s.current.singer ? '🎤 ' + s.current.singer : 'başka biri') + ' açtı. Sadece o ve yönetici değiştirebilir. Sen şarkı ekleyebilirsin, sıraya girer.';
+  document.querySelectorAll('.ctlStop').forEach(e => e.classList.toggle('hidden', !s.current || locked));
+  document.querySelectorAll('.onlyAdmin').forEach(e => e.classList.toggle('hidden', !me.admin));
   const cur = s.current;
   $('nowTitle').textContent = cur ? cur.title : 'Şu an çalan yok';
   const statusTxt = { preparing:'Vokalsiz hazırlanıyor' + (s.waitMs > 0 ? ' — ~' + fmt(s.waitMs) + ' sonra başlıyor' : '…'), loading:'Yükleniyor…', paused:'Duraklatıldı', error:'Hata — sonrakine geçiliyor', playing:'Çalıyor', idle:'' }[s.status] || '';
@@ -250,24 +327,127 @@ function render(s) {
   $('offs').textContent = (s.lyricsOffset > 0 ? '+' : '') + (s.lyricsOffset / 1000).toFixed(1) + 's';
   renderLyrics(s);
   renderExtras(s);
+  renderVideo(s);
   const n = s.queue.length;
   $('qCount').textContent = n; $('qCount').classList.toggle('hidden', n === 0);
-  $('queue').innerHTML = n === 0 ? '<div class="empty">Sıra boş</div>' : s.queue.map((q, i) => `
-    <div class="item">
-      <img src="${esc(q.thumb)}" loading="lazy" alt="">
-      <div class="info"><div class="t">${i+1}. ${esc(q.title)}</div>
+  $('clearTxt').textContent = me.admin ? 'Tümünü temizle' : 'İsteklerimi sil';
+  const mineCount = s.queue.filter(q => q.mine).length;
+  $('dragHint').textContent = me.admin ? (n > 1 ? 'Yerini değiştirmek için şarkıya basılı tut ve sürükle' : '')
+    : (mineCount > 1 ? 'Kendi şarkılarının sırasını basılı tutup sürükleyerek değiştirebilirsin' : '');
+  if (drag) return;                       // never redraw under the finger
+  const key = JSON.stringify(s.queue.map(q => [q.id, q.mine])) + me.admin;
+  if (key === queueKey) return;
+  queueKey = key;
+  $('queue').innerHTML = n === 0 ? '<div class="empty">Sıra boş</div>' : s.queue.map((q, i) => {
+    const can = me.admin || q.mine;
+    return `
+    <div class="item${can ? ' can' : ''}" data-i="${i}" data-id="${esc(q.id)}">
+      ${can && (me.admin ? n > 1 : mineCount > 1) ? '<span class="grip">≡</span>' : ''}
+      <img src="${esc(q.thumb)}" loading="lazy" alt="" draggable="false">
+      <div class="info"><div class="t">${i+1}. ${esc(q.title)}${q.mine ? '<span class="tag me">senin</span>' : ''}</div>
         <div class="s">${q.singer ? '🎤 ' + esc(q.singer) + ' • ' : ''}${esc(fmtSec(q.duration))}</div></div>
-      <div class="qbtn">
-        ${i > 0 ? `<button onclick="cmd('top',${i})">⤒</button>` : ''}
+      ${can ? `<div class="qbtn">
+        ${me.admin && i > 0 ? `<button onclick="cmd('top',${i},{id:'${esc(q.id)}'})">⤒</button>` : ''}
         <button onclick="cmd('remove',${i})">✕</button>
-      </div>
-    </div>`).join('');
+      </div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+// ---- long press + drag to reorder the queue ----
+let drag = null, queueKey = '', pressTimer = null, pressStart = null;
+function allowedTargets() {
+  const me = (state && state.me) || {};
+  return state.queue.map((q, i) => (me.admin || q.mine) ? i : -1).filter(i => i >= 0);
+}
+$('queue').addEventListener('touchstart', e => {
+  const it = e.target.closest('.item.can');
+  if (!it || e.target.closest('button') || e.touches.length > 1) return;
+  const t = e.touches[0];
+  pressStart = { x: t.clientX, y: t.clientY, it };
+  clearTimeout(pressTimer);
+  pressTimer = setTimeout(() => startDrag(it, t.clientY), 380);
+}, { passive: true });
+function startDrag(it, y) {
+  const from = +it.dataset.i;
+  const targets = allowedTargets();
+  if (targets.length < 2) return;
+  const items = [...$('queue').querySelectorAll('.item')];
+  drag = { it, from, to: from, y0: y, targets, items, mids: items.map(el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; }) };
+  it.classList.add('lift');
+  it.style.transform = 'scale(1.03)';
+  if (navigator.vibrate) navigator.vibrate(15);
+}
+document.addEventListener('touchmove', e => {
+  if (pressStart && !drag) {
+    const t = e.touches[0];
+    if (Math.abs(t.clientX - pressStart.x) > 10 || Math.abs(t.clientY - pressStart.y) > 10) { clearTimeout(pressTimer); pressStart = null; }
+    return;
+  }
+  if (!drag) return;
+  e.preventDefault();                      // the page does not scroll while dragging
+  const y = e.touches[0].clientY;
+  const dy = y - drag.y0;
+  drag.it.style.transform = `translateY(${dy}px) scale(1.03)`;
+  const fingerMid = drag.mids[drag.from] + dy;
+  let best = drag.from, bestD = Infinity;
+  for (const i of drag.targets) { const d = Math.abs(drag.mids[i] - fingerMid); if (d < bestD) { bestD = d; best = i; } }
+  drag.to = best;
+  drag.items.forEach((el, i) => { el.classList.toggle('dropB', i === best && best > drag.from); el.classList.toggle('dropT', i === best && best < drag.from); });
+  if (y > innerHeight - 110) scrollBy(0, 8); else if (y < 70) scrollBy(0, -8);
+}, { passive: false });
+async function endDrag() {
+  clearTimeout(pressTimer); pressStart = null;
+  if (!drag) return;
+  const d = drag; drag = null;
+  d.items.forEach(el => { el.classList.remove('dropB', 'dropT', 'lift'); el.style.transform = ''; });
+  queueKey = '';
+  if (d.to !== d.from) {
+    if (await cmd('move', d.from, { to: d.to, id: d.it.dataset.id })) toast('✓ Sıra değişti');
+  } else if (state) render(state);
+}
+document.addEventListener('touchend', endDrag);
+document.addEventListener('touchcancel', endDrag);
+$('queue').addEventListener('contextmenu', e => e.preventDefault());
+
+function renderVideo(s) {
+  const v = !!s.videoMode && !!s.current;
+  $('videoRow').classList.toggle('hidden', !v);
+  $('videoInfo').classList.toggle('hidden', !v);
+  $('vocalBlock').classList.toggle('hidden', v);
+  $('lyrRow').classList.toggle('hidden', v);
+  $('syncInfo').classList.toggle('hidden', v);
+  $('videoBtn').textContent = v ? '🎤 Videoyu kapat, sözleri ve vokal kaldırmayı kullan' : '🎬 Karaoke videosu olarak göster';
+  $('videoBtn').parentElement.classList.toggle('hidden', !s.current);
+  if (v) {
+    $('videoInfo').textContent = '🎬 Karaoke videosu — sözler videodan, vokal kaldırma ve senkron gerekmiyor. ' +
+      (!s.textAuto ? 'Görüntü orijinal hâliyle.' : s.textFound ? 'Yazı ekranın ortasına alındı' + (s.textShift ? ' (elle ' + (s.textShift > 0 ? '+' : '') + s.textShift + ')' : '') + '.' : 'Yazının yeri aranıyor…');
+    $('tpAuto').classList.toggle('main', s.textAuto && !s.textShift);
+    $('tpOrig').classList.toggle('main', !s.textAuto);
+  }
+  // lyric sources
+  const srcs = [];
+  if (s.hasCap) srcs.push(['yt', '💬 Video altyazısı']);
+  if (s.hasDb) srcs.push(['db', '📖 Söz veritabanı']);
+  if (s.hasAuto) srcs.push(['ytauto', '🤖 Otomatik altyazı']);
+  const show = !!s.current && !v && srcs.length >= 2;
+  $('srcRow').classList.toggle('hidden', !show);
+  if (show) {
+    const key = srcs.map(x => x[0]).join() + s.lyricsSource;
+    if ($('srcRow').dataset.k !== key) {
+      $('srcRow').dataset.k = key;
+      $('srcRow').innerHTML = srcs.map(([k, t]) => `<button class="${k === s.lyricsSource ? 'main' : ''}" style="font-size:13px" onclick="cmd('lyricsrc','${k}')">${t}</button>`).join('');
+    }
+  }
+  $('srcNote').classList.toggle('hidden', !s.lyricsSourceNote || v);
+  $('srcNote').textContent = s.lyricsSourceNote || '';
 }
 
 async function renderLyrics(s) {
   if (!lqTouched && document.activeElement !== $('lq')) $('lq').value = s.lyricsQuery || '';
   let head;
   if (!s.current) head = 'Şarkı çalınca sözler burada görünür';
+  else if (s.videoMode) head = '🎬 Karaoke videosu çalıyor: sözler TV\'de videonun içinde.';
   else if (s.lyricsStatus === 'searching') head = 'Sözler aranıyor…';
   else if (s.lyricsStatus === 'notfound') head = 'Bu şarkının sözü bulunamadı. Aşağıdan arayıp seçebilirsin.';
   else if (s.lyricsTitle) head = '<b>' + esc(s.lyricsTitle) + '</b>' + (s.lyricsSynced ? '<span class="tag">zamanlı</span>' : '<span class="tag no">zamansız</span>');
@@ -281,7 +461,15 @@ async function renderLyrics(s) {
         const j = await api('/api/lyrics');
         if (j.lyrics && j.lyrics.id === lyricsId) {
           lyricLines = j.lyrics.lines;
-          $('lyr').innerHTML = lyricLines.map((l, i) => `<div data-i="${i}">${esc(l.text) || '♪'}</div>`).join('');
+          // words the singer added (live): small and italic
+          const show = l => {
+            if (!l.text) return '♪';
+            if (!l.x || !l.x.length) return esc(l.text);
+            let out = '', at = 0;
+            for (const [a, b] of l.x) { out += esc(l.text.slice(at, a)) + '<i class="ex">' + esc(l.text.slice(a, b)) + '</i>'; at = b; }
+            return out + esc(l.text.slice(at));
+          };
+          $('lyr').innerHTML = lyricLines.map((l, i) => `<div data-i="${i}">${show(l)}</div>`).join('');
         }
       } catch (e) {}
     }
@@ -449,7 +637,7 @@ async function search(text) {
           <div class="s">${esc(r.channel)}${r.duration > 0 ? ' • ' + fmtSec(r.duration) : ''}</div>
           <div class="acts">
             <button class="main" onclick="add(${i},'end')">+ Sıraya</button>
-            <button onclick="add(${i},'next')">Sıradaki</button>
+            ${state && state.me && state.me.admin ? `<button onclick="add(${i},'next')">Sıradaki</button>` : ''}
             <button class="pink" onclick="add(${i},'now')">▶ Şimdi</button>
           </div>
         </div>
@@ -464,13 +652,17 @@ async function add(i, mode) {
   const singer = $('singer').value.trim();
   try { localStorage.setItem('singer', singer); } catch (e) {}
   try {
-    render(await api('/api/add', { id: r.id, title: r.title, channel: r.channel, duration: r.duration, singer, mode }));
-    toast(mode === 'now' ? '▶ Çalınıyor' : mode === 'next' ? '✓ Sıradaki şarkı' : '✓ Sıraya eklendi');
+    const s = await api('/api/add', { id: r.id, title: r.title, channel: r.channel, duration: r.duration, singer, mode });
+    render(s);
+    toast(s.added === 0 ? '▶ Çalınıyor' : (mode === 'now' ? 'Şu an başkasının şarkısı çalıyor — ' : '✓ ') + 'Sıraya alındı, ' + s.added + '. sıradasın');
   } catch (e) { toast('Eklenemedi', true); }
 }
 
 async function clearQueue() {
-  if (state && state.queue.length && confirm('Sıradaki tüm şarkılar silinsin mi?')) cmd('clear');
+  if (!state || !state.queue.length) return;
+  const admin = state.me && state.me.admin;
+  if (!admin && !state.queue.some(q => q.mine)) { toast('Sırada senin isteğin yok'); return; }
+  if (confirm(admin ? 'Sıradaki tüm şarkılar silinsin mi?' : 'Sıradaki kendi isteklerin silinsin mi?')) cmd('clear');
 }
 
 $('q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); search(); } });
