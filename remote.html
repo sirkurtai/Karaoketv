@@ -315,7 +315,7 @@ const sepText = j => !j ? '' : ({
   model: 'Yapay zekâ modeli indiriliyor %' + j.progress + ' (sadece ilk sefer, ~40 MB)',
   download: 'Şarkı indiriliyor %' + j.progress,
   decode: 'Şarkı hazırlanıyor…',
-  analyze: 'Vokal ayrıştırılıyor %' + j.progress,
+  analyze: 'Vokal ayrıştırılıyor %' + j.progress + (j.speed > 0 ? ' • hız ' + j.speed.toFixed(1) + 'x' : ''),
   done: 'Hazır',
   error: 'Olmadı: ' + j.message
 }[j.state] || '');
