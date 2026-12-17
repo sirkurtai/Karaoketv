@@ -380,7 +380,8 @@ function renderExtras(s) {
     ms === 'downloading' ? 'Yapay zekâ modeli indiriliyor %' + (s.modelProgress || 0) + ' (bir kez)' :
     ms.startsWith('error') ? 'Model indirilemedi, tekrar denenecek' : '';
   const eng = s.engine ? 'Motor: ' + s.engine + (s.engineNote ? ' — ' + s.engineNote : '') : '';
-  $('vocInfo').textContent = vi + (mtxt && (s.vocalRemove || ms === 'downloading') ? (vi ? ' • ' : '') + mtxt : '') + (eng && s.vocalRemove ? ' • ' + eng : '');
+  const stall = s.uiStallMs > 0 ? 'Ekran donması (son 1 dk): en uzun ' + (s.uiStallMs / 1000).toFixed(1) + ' sn' : 'Ekran donması (son 1 dk): yok';
+  $('vocInfo').textContent = vi + (mtxt && (s.vocalRemove || ms === 'downloading') ? (vi ? ' • ' : '') + mtxt : '') + (eng && s.vocalRemove ? ' • ' + eng : '') + (s.current ? ' • ' + stall : '');
   if (s.photoVersion !== photoVer) { photoVer = s.photoVersion; refreshPhoto(true); }
   $('autoBtn').classList.toggle('main', !!s.autoSync && !s.offsetManual);
   $('syncInfo').textContent = s.autoSyncInfo || (s.autoSync ? 'Oto senkron açık — şarkı ilerledikçe sözler müziğe oturtulur' : '');
