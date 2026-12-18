@@ -1,4 +1,5 @@
-import { separate, maskRunner, RATE } from './sep.js?v=20261218215601';
+import { phraseOnsets, snapLines } from './sync.js?v=20261218221050';
+import { separate, maskRunner, RATE } from './sep.js?v=20261218221050';
 // KaraokeTV kelime okuma denemesi. Whisper telefonda çalışır; sözler sırayla eşleştirilir.
 const $ = id => document.getElementById(id);
 const R = 16000;
@@ -339,7 +340,7 @@ const W_SIZES = {
 
 // ---------------------------------------------------------------- 3. okuma
 let worker = null;
-function newWorker() { worker?.terminate(); worker = new Worker('worker.js?v=20261218215601', { type: 'module' }); return worker; }
+function newWorker() { worker?.terminate(); worker = new Worker('worker.js?v=20261218221050', { type: 'module' }); return worker; }
 const ask = (msg, onProgress) => new Promise((ok, no) => {
   worker.onmessage = e => { const d = e.data; if (d.type === 'dl') onProgress?.(d); else if (d.type === 'note') log(d.text); else if (d.type === 'error') no(new Error(d.message)); else ok(d); };
   worker.onerror = e => no(new Error(e.message || 'işçi açılamadı'));
@@ -382,6 +383,10 @@ async function run() {
     }
     const wall = performance.now() - t0;
     const al = alignLines(state.lines.map(l => l[1]), words);
+    // satırları temiz vokalin cümle başlangıçlarına oturt
+    const { onsets } = phraseOnsets(db);
+    al.wStarts = al.starts; al.starts = snapLines(state.lines, al, onsets);
+    log('cümle başlangıcı', onsets.length, '· satırlar vokale oturtuldu');
     state.result = { model, device, dtype, wall, procMs, loadMs: ld.ms, words, al, firstVocal: regs[0]?.[0] ?? null, wins: wins.length };
     stat.textContent = `Bitti: ${(wall / 1000).toFixed(1)} sn.`; try { localStorage.removeItem('ktv-asama'); } catch { }
     show();
