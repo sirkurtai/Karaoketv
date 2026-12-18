@@ -157,6 +157,9 @@
     <button onclick="cmd('textpos','orig')" id="tpOrig">Orijinal</button>
   </div>
   <div class="info hidden" id="videoInfo"></div>
+  <div class="row hidden" id="tapRow" style="margin-bottom:8px">
+    <button class="main" id="tapBtn" style="font-size:16px;padding:16px 10px" onclick="tapNow()">👆 Şimdi başladı</button>
+  </div>
   <div class="row hidden" id="verseRow">
     <button onclick="cmd('verse',-1)">◀ Önceki kıta</button>
     <button class="main" onclick="cmd('verse',1)" id="verseNext">Sonraki kıta ▶</button>
@@ -435,7 +438,17 @@ async function saveSyncRecord() {
   } catch (e) { if (e && e.name !== 'AbortError') toast('Kayıt alınamadı', true); }
 }
 
+// one tap when the singer starts the shown line: the whole song is lined up on that moment
+async function tapNow() {
+  if (!state || state.tapIndex < 0) return;
+  if (navigator.vibrate) navigator.vibrate(20);
+  if (await cmd('tap', state.tapIndex)) toast('👆 Sözler bu ana göre ayarlandı');
+}
+
 function renderVideo(s) {
+  const tp = !!s.current && !s.videoMode && s.tapIndex >= 0 && s.me && s.me.canControl;
+  $('tapRow').classList.toggle('hidden', !tp);
+  if (tp) $('tapBtn').textContent = '👆 Şimdi başladı: “' + s.tapText + '”';
   const v = !!s.videoMode && !!s.current;
   const ko = s.karaokeOffer && s.current && !v && s.me && s.me.canControl;
   $('kOffer').classList.toggle('hidden', !ko);
@@ -636,6 +649,8 @@ function renderExtras(s) {
   $('autoBtn').classList.toggle('main', !!s.autoSync && !s.offsetManual);
   $('syncInfo').textContent = s.autoSyncInfo || (s.autoSync ? 'Oto senkron açık — şarkı ilerledikçe sözler müziğe oturtulur' : '');
   const u = s.update || {};
+  // the TV was updated: load the new phone page too (new buttons)
+  if (u.current) { if (!window.pageVer) window.pageVer = u.current; else if (window.pageVer !== u.current) location.reload(); }
   $('ver').textContent = 'Sürüm ' + (u.current || '?');
   $('updCard').classList.toggle('hidden', !u.available);
   if (u.available) {
