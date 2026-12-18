@@ -157,7 +157,7 @@
     <button onclick="cmd('textpos','orig')" id="tpOrig">Orijinal</button>
   </div>
   <div class="info hidden" id="videoInfo"></div>
-  <div class="row hidden" id="tapRow" style="margin-bottom:8px">
+  <div class="row hidden" id="tapRow" data-off="1" style="margin-bottom:8px">
     <button class="main" id="tapBtn" style="font-size:16px;padding:16px 10px" onclick="tapNow()">👆 Şimdi başladı</button>
   </div>
   <div class="row hidden" id="verseRow">
@@ -447,14 +447,14 @@ async function tapNow() {
 
 function renderVideo(s) {
   const tp = !!s.current && !s.videoMode && s.tapIndex >= 0 && s.me && s.me.canControl;
-  $('tapRow').classList.toggle('hidden', !tp);
+  $('tapRow').classList.add('hidden');
   if (tp) $('tapBtn').textContent = '👆 Şimdi başladı: “' + s.tapText + '”';
   const v = !!s.videoMode && !!s.current;
   const ko = s.karaokeOffer && s.current && !v && s.me && s.me.canControl;
   $('kOffer').classList.toggle('hidden', !ko);
   if (ko) $('kOfferTitle').textContent = s.karaokeOffer.title;
   const st = !!s.current && !v && !!s.staticMode && !s.offsetManual && s.verseCount > 0;
-  $('verseRow').classList.toggle('hidden', !st);
+  $('verseRow').classList.add('hidden');
   if (st) $('verseNext').textContent = 'Sonraki kıta ▶ (' + (s.verse + 1) + '/' + s.verseCount + ')';
   $('videoRow').classList.toggle('hidden', !v);
   $('videoInfo').classList.toggle('hidden', !v);
