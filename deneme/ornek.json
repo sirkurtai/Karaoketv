@@ -1,0 +1,136 @@
+{
+"title": "Örnek (yapay ses, Claude yazdı)",
+"durationS": 170,
+"truth": [
+[
+20000,
+"Sabah olunca deniz kenarına inerim"
+],
+[
+25266,
+"Martılar konar eski iskeleye"
+],
+[
+30022,
+"Rüzgar getirir uzak bir şarkı"
+],
+[
+34881,
+"Ben de söylerim kendi kendime"
+],
+[
+39514,
+"Gel bana dönen yollar"
+],
+[
+43571,
+"Gel bana açan güller"
+],
+[
+47698,
+"Gönlüm seninle güler"
+],
+[
+51618,
+"Bu şehir seni bekler"
+],
+[
+69635,
+"Akşam olunca ışıklar yanar"
+],
+[
+74246,
+"Sokakta çocuklar top oynar"
+],
+[
+78917,
+"Kapımı çalan bir dost olur"
+],
+[
+83482,
+"Çayımı demler sohbet eder"
+],
+[
+87968,
+"Gel bana dönen yollar"
+],
+[
+92026,
+"Gel bana açan güller"
+],
+[
+96153,
+"Gönlüm seninle güler"
+],
+[
+100073,
+"Bu şehir seni bekler"
+]
+],
+"lines": [
+[
+50000,
+"Sabah olunca deniz kenarına inerim"
+],
+[
+55266,
+"Martılar konar eski iskeleye"
+],
+[
+60022,
+"Rüzgar getirir uzak bir şarkı"
+],
+[
+64881,
+"Ben de söylerim kendi kendime"
+],
+[
+69514,
+"Gel bana dönen yollar"
+],
+[
+73571,
+"Gel bana açan güller"
+],
+[
+77698,
+"Gönlüm seninle güler"
+],
+[
+81618,
+"Bu şehir seni bekler"
+],
+[
+99635,
+"Akşam olunca ışıklar yanar"
+],
+[
+104246,
+"Sokakta çocuklar top oynar"
+],
+[
+108917,
+"Kapımı çalan bir dost olur"
+],
+[
+113482,
+"Çayımı demler sohbet eder"
+],
+[
+117968,
+"Gel bana dönen yollar"
+],
+[
+122026,
+"Gel bana açan güller"
+],
+[
+126153,
+"Gönlüm seninle güler"
+],
+[
+130073,
+"Bu şehir seni bekler"
+]
+]
+}

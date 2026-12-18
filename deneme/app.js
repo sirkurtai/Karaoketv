@@ -1,0 +1,358 @@
+// KaraokeTV kelime okuma denemesi. Whisper telefonda çalışır; sözler sırayla eşleştirilir.
+const $ = id => document.getElementById(id);
+const R = 16000;
+const logEl = $('log');
+function log(...a) { logEl.textContent += a.join(' ') + '\n'; logEl.scrollTop = 1e9; }
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const mmss = s => { if (s == null || isNaN(s)) return '–'; const m = Math.floor(s / 60), x = s - m * 60; return m + ':' + (x < 10 ? '0' : '') + x.toFixed(1); };
+
+const state = { pcm: null, dur: 0, url: null, name: '', lines: null, truth: null, lyrTitle: '', env: {}, result: null };
+
+// ---------------------------------------------------------------- 1. telefon
+async function checkEnv() {
+  const e = state.env;
+  e.secure = window.isSecureContext;
+  e.isolated = window.crossOriginIsolated;
+  e.cores = navigator.hardwareConcurrency || '?';
+  e.gpu = 'yok';
+  if (navigator.gpu) {
+    try {
+      const ad = await navigator.gpu.requestAdapter();
+      if (ad) {
+        e.gpu = 'var';
+        e.f16 = ad.features.has('shader-f16');
+        const info = ad.info || {};
+        e.gpuName = [info.vendor, info.architecture, info.description].filter(Boolean).join(' ') || '?';
+        e.maxBuf = Math.round(ad.limits.maxBufferSize / 1048576) + ' MB';
+      } else e.gpu = 'var ama bağdaştırıcı verilmedi';
+    } catch (err) { e.gpu = 'hata: ' + err.message; }
+  }
+  try { const s = await navigator.storage.estimate(); e.quota = Math.round(s.quota / 1048576) + ' MB'; } catch { }
+  e.ua = navigator.userAgent;
+  const rows = [
+    ['Güvenli sayfa (https)', e.secure ? '<span class="ok">evet</span>' : '<span class="bad">hayır</span>'],
+    ['WebGPU', e.gpu === 'var' ? `<span class="ok">var</span> ${esc(e.gpuName)} · f16: ${e.f16 ? 'var' : 'yok'} · en büyük tampon ${e.maxBuf}` : `<span class="warn">${esc(e.gpu)}</span> → WASM kullanılacak`],
+    ['Çok çekirdek (WASM)', e.isolated ? 'açık' : 'kapalı (tek çekirdek)'],
+    ['Çekirdek', e.cores], ['Depolama izni', e.quota || '?'],
+    ['Tarayıcı', `<span class="dim">${esc(e.ua)}</span>`]
+  ];
+  $('env').innerHTML = rows.map(([k, v]) => `<b>${k}</b><span>${v}</span>`).join('');
+}
+
+// ---------------------------------------------------------------- 2. ses
+async function decodeTo16k(buf) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ac = new AC();
+  const ab = await new Promise((ok, no) => ac.decodeAudioData(buf, ok, no));
+  ac.close?.();
+  const n = ab.length, ch = ab.numberOfChannels;
+  const mono = new Float32Array(n);
+  // TV'nin parçaları 4 kanallı: müzik L/R + vokal L/R → yalnızca vokal
+  const use = ch === 4 ? [2, 3] : [...Array(ch).keys()];
+  for (const c of use) { const d = ab.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i] / use.length; }
+  const outLen = Math.ceil(n * R / ab.sampleRate);
+  const oc = new OfflineAudioContext(1, outLen, R);
+  const b = oc.createBuffer(1, n, ab.sampleRate); b.copyToChannel(mono, 0);
+  const src = oc.createBufferSource(); src.buffer = b; src.connect(oc.destination); src.start();
+  const r = await oc.startRendering();
+  return { pcm: r.getChannelData(0), ch, rate: ab.sampleRate };
+}
+
+async function setAudio(blob, name) {
+  $('audioInfo').textContent = 'Ses açılıyor…';
+  try {
+    const t0 = performance.now();
+    const { pcm, ch, rate } = await decodeTo16k(await blob.arrayBuffer());
+    state.pcm = pcm; state.dur = pcm.length / R; state.name = name;
+    if (state.url) URL.revokeObjectURL(state.url);
+    state.url = URL.createObjectURL(blob);
+    $('audioInfo').textContent = `${name}: ${mmss(state.dur)} · ${ch} kanal${ch === 4 ? ' (TV parçası, yalnızca vokal kullanılıyor)' : ''} · ${rate} Hz · ${Math.round(performance.now() - t0)} ms'de açıldı`;
+    log('ses:', name, mmss(state.dur), ch + 'ch', rate);
+  } catch (err) { $('audioInfo').innerHTML = `<span class="bad">Ses açılamadı: ${esc(err.message || err)}</span>`; }
+  ready();
+}
+
+function parseLrc(txt) {
+  const out = [];
+  for (const l of txt.split(/\r?\n/)) {
+    const ts = [...l.matchAll(/\[(\d+):(\d+(?:[.,]\d+)?)\]/g)];
+    const text = l.replace(/\[[^\]]*\]/g, '').trim();
+    if (!text) continue;
+    for (const m of ts) out.push([Math.round((+m[1] * 60 + parseFloat(m[2].replace(',', '.'))) * 1000), text]);
+  }
+  return out.sort((a, b) => a[0] - b[0]);
+}
+
+async function loadLrc(id) {
+  $('lyrInfo').textContent = 'Sözler alınıyor…';
+  try {
+    const r = await fetch('https://lrclib.net/api/get/' + encodeURIComponent(id));
+    if (!r.ok) throw new Error('LRCLIB ' + r.status);
+    const j = await r.json();
+    const lines = parseLrc(j.syncedLyrics || '');
+    if (!lines.length) throw new Error('bu kayıtta zamanlı söz yok');
+    state.lines = lines; state.truth = null;
+    state.lyrTitle = `${j.artistName} – ${j.trackName}`;
+    $('lyrInfo').textContent = `${state.lyrTitle} · ${lines.length} satır · dosya süresi ${mmss(j.duration)} · ilk satır ${mmss(lines[0][0] / 1000)}`;
+    log('sözler:', state.lyrTitle, lines.length, 'satır');
+  } catch (err) { $('lyrInfo').innerHTML = `<span class="bad">Sözler alınamadı: ${esc(err.message || err)}</span>`; }
+  ready();
+}
+
+async function loadSample() {
+  $('audioInfo').textContent = 'Örnek iniyor…';
+  const [a, j] = await Promise.all([fetch('ornek.mp3').then(r => r.blob()), fetch('ornek.json').then(r => r.json())]);
+  state.lines = j.lines; state.truth = j.truth; state.lyrTitle = j.title;
+  $('lyrInfo').textContent = `${j.title} · ${j.lines.length} satır · dosyadaki zamanlar bilerek 30 sn geç (doğrusu biliniyor)`;
+  await setAudio(a, 'ornek.mp3');
+}
+
+function ready() { $('bRun').disabled = !(state.pcm && state.lines); if (state.pcm && state.lines) $('stat').textContent = 'Hazır.'; }
+
+// ---------------------------------------------------------------- 3. vokal olan yerler ve pencereler
+function regions(pcm) {
+  const F = 800, nf = Math.floor(pcm.length / F), db = new Float32Array(nf);
+  for (let k = 0; k < nf; k++) { let s = 0; for (let i = k * F; i < k * F + F; i++) s += pcm[i] * pcm[i]; db[k] = 10 * Math.log10(s / F + 1e-10); }
+  const sorted = [...db].sort((a, b) => a - b);
+  const lo = sorted[Math.floor(nf * 0.1)], hi = sorted[Math.floor(nf * 0.97)];
+  const thr = lo + 0.35 * (hi - lo);
+  const regs = []; let st = -1;
+  for (let k = 0; k <= nf; k++) {
+    const on = k < nf && db[k] > thr;
+    if (on && st < 0) st = k;
+    if (!on && st >= 0) { regs.push([st * 0.05, k * 0.05]); st = -1; }
+  }
+  const merged = [];
+  for (const r of regs) { const p = merged[merged.length - 1]; if (p && r[0] - p[1] < 0.8) p[1] = r[1]; else merged.push([...r]); }
+  return { regs: merged.filter(r => r[1] - r[0] >= 0.25), db, thr };
+}
+
+function windows(regs, db, dur) {
+  const MAX = 28, PAD = 0.4, out = [];
+  let cur = null;
+  const quietest = (a, b) => { let best = b, v = 1e9; for (let t = a; t < b; t += 0.05) { const x = db[Math.round(t / 0.05)] ?? 0; if (x < v) { v = x; best = t; } } return best; };
+  for (let [s, e] of regs) {
+    s = Math.max(0, s - PAD); e = Math.min(dur, e + PAD);
+    if (cur && e - cur[0] <= MAX) { cur[1] = e; continue; }
+    if (cur) out.push(cur);
+    while (e - s > MAX) { const cut = quietest(s + 18, s + MAX); out.push([s, cut]); s = cut; }
+    cur = [s, e];
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+// ---------------------------------------------------------------- eşleştirme (tools/asr/align.py'nin aynısı)
+const FOLD = { 'ı': 'i', 'İ': 'i', 'ş': 's', 'Ş': 's', 'ğ': 'g', 'Ğ': 'g', 'ü': 'u', 'Ü': 'u', 'ö': 'o', 'Ö': 'o', 'ç': 'c', 'Ç': 'c', 'â': 'a', 'î': 'i', 'û': 'u' };
+const norm = w => w.replace(/[ıİşŞğĞüÜöÖçÇâîû]/g, c => FOLD[c]).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+const wordsOf = l => l.split(/[\s\-–—/]+/).map(norm).filter(Boolean);
+function ratio(a, b) { // difflib benzeri: 2*LCS/(|a|+|b|)
+  const d = Array(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) { let prev = 0; for (let j = 1; j <= b.length; j++) { const t = d[j]; d[j] = a[i - 1] === b[j - 1] ? prev + 1 : Math.max(d[j], d[j - 1]); prev = t; } }
+  return 2 * d[b.length] / (a.length + b.length);
+}
+function sim(a, b) { if (a === b) return 1; if (a.length < 3 || b.length < 3) return 0; const r = ratio(a, b); return r >= 0.72 ? r : 0; }
+
+function alignLines(lines, rec, avg = 0.33) {
+  const lw = []; lines.forEach((l, i) => wordsOf(l).forEach(w => lw.push([i, w])));
+  const Rw = rec.map(([w, s, e]) => [norm(w), s, e]).filter(x => x[0]);
+  const n = lw.length, m = Rw.length, GL = 0.25, GR = 0.15;
+  const sc = Array.from({ length: n + 1 }, () => new Float64Array(m + 1)), bt = Array.from({ length: n + 1 }, () => new Uint8Array(m + 1));
+  for (let i = 1; i <= n; i++) { sc[i][0] = sc[i - 1][0] - GL; bt[i][0] = 1; }
+  for (let j = 1; j <= m; j++) { sc[0][j] = sc[0][j - 1] - GR; bt[0][j] = 2; }
+  for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++) {
+    const s = sim(lw[i - 1][1], Rw[j - 1][0]);
+    let best = sc[i - 1][j - 1] + (s > 0 ? 1 + s : -0.6), b = 0;
+    let v = sc[i - 1][j] - GL; if (v > best) { best = v; b = 1; }
+    v = sc[i][j - 1] - GR; if (v > best) { best = v; b = 2; }
+    sc[i][j] = best; bt[i][j] = b;
+  }
+  const match = Array(n).fill(null);
+  let i = n, j = m;
+  while (i > 0 || j > 0) {
+    const b = bt[i][j];
+    if (i > 0 && j > 0 && b === 0) { if (sim(lw[i - 1][1], Rw[j - 1][0]) > 0) match[i - 1] = Rw[j - 1][1]; i--; j--; }
+    else if (i > 0 && (j === 0 || b === 1)) i--; else j--;
+  }
+  const nl = lines.length, starts = Array(nl).fill(null), nmatch = Array(nl).fill(0), nwords = Array(nl).fill(0);
+  for (let li = 0; li < nl; li++) {
+    const ks = lw.map((x, k) => x[0] === li ? k : -1).filter(k => k >= 0);
+    nwords[li] = ks.length;
+    const got = ks.filter(k => match[k] != null);
+    nmatch[li] = got.length;
+    if (got.length) starts[li] = match[got[0]] - (got[0] - ks[0]) * avg;
+  }
+  const anchored = starts.map((s, li) => s != null && (nmatch[li] >= 2 || nwords[li] <= 2));
+  const known = starts.map((s, k) => anchored[k] ? k : -1).filter(k => k >= 0);
+  const W = (a, b) => { let t = 0; for (let x = a; x < b; x++) t += nwords[x]; return t; };
+  const out = starts.map((s, li) => anchored[li] ? s : null);
+  for (let li = 0; li < nl; li++) {
+    if (out[li] != null) continue;
+    const prev = known.filter(k => k < li).pop(), nxt = known.find(k => k > li);
+    if (prev != null && nxt != null) out[li] = out[prev] + (out[nxt] - out[prev]) * W(prev, li) / Math.max(1, W(prev, nxt));
+    else if (prev != null) out[li] = out[prev] + W(prev, li) * avg * 1.4;
+    else if (nxt != null) out[li] = out[nxt] - W(li, nxt) * avg * 1.4;
+    else out[li] = null;
+  }
+  for (let li = 1; li < nl; li++) if (out[li] != null && out[li - 1] != null && out[li] < out[li - 1] + 0.2) out[li] = out[li - 1] + 0.2;
+  return { starts: out, nmatch, nwords, anchored, matchedWords: match.filter(x => x != null).length, totalWords: n };
+}
+
+// ---------------------------------------------------------------- 3. okuma
+let worker = null;
+function newWorker() { worker?.terminate(); worker = new Worker('worker.js', { type: 'module' }); return worker; }
+const ask = (msg, onProgress) => new Promise((ok, no) => {
+  worker.onmessage = e => { const d = e.data; if (d.type === 'dl') onProgress?.(d); else if (d.type === 'error') no(new Error(d.message)); else ok(d); };
+  worker.onerror = e => no(new Error(e.message || 'işçi açılamadı'));
+  worker.postMessage(msg, msg.audio ? [msg.audio.buffer] : []);
+});
+
+async function run() {
+  $('bRun').disabled = true; $('res').hidden = true;
+  const model = $('model').value;
+  let device = $('dev').value;
+  if (device === 'auto') device = state.env.gpu === 'var' ? 'webgpu' : 'wasm';
+  const dtype = device === 'webgpu'
+    ? { encoder_model: state.env.f16 ? 'fp16' : 'fp32', decoder_model_merged: 'q4' }
+    : { encoder_model: 'q8', decoder_model_merged: 'q8' };
+  log('model:', model, device, JSON.stringify(dtype));
+  const pb = $('pb'), stat = $('stat');
+  try {
+    if (!worker) newWorker();
+    stat.textContent = 'Model yükleniyor…';
+    const ld = await ask({ type: 'load', model, device, dtype }, d => {
+      pb.style.width = (100 * d.loaded / d.total).toFixed(1) + '%';
+      stat.textContent = `Model iniyor: ${(d.loaded / 1048576).toFixed(0)} / ${(d.total / 1048576).toFixed(0)} MB`;
+    });
+    log('model hazır', Math.round(ld.ms), 'ms');
+
+    const { regs, db } = regions(state.pcm);
+    const wins = windows(regs, db, state.dur);
+    const vocalS = wins.reduce((t, w) => t + w[1] - w[0], 0);
+    log('vokal başlangıcı', mmss(regs[0]?.[0]), '·', wins.length, 'pencere ·', mmss(vocalS), 'okunacak');
+    const words = []; let procMs = 0, doneS = 0;
+    const t0 = performance.now();
+    for (let k = 0; k < wins.length; k++) {
+      const [s, e] = wins[k];
+      const audio = state.pcm.slice(Math.floor(s * R), Math.floor(e * R));
+      stat.textContent = `Okunuyor: ${k + 1}/${wins.length} · ${mmss(s)}–${mmss(e)} · geçen ${((performance.now() - t0) / 1000).toFixed(0)} sn`;
+      const r = await ask({ type: 'run', audio, offset: s, i: k });
+      procMs += r.ms; doneS += e - s;
+      words.push(...r.words.filter(w => w[0]));
+      pb.style.width = (100 * doneS / vocalS).toFixed(1) + '%';
+      log(`#${k + 1} ${mmss(s)}–${mmss(e)} ${Math.round(r.ms)}ms: ${r.text.trim().slice(0, 90)}`);
+    }
+    const wall = performance.now() - t0;
+    const al = alignLines(state.lines.map(l => l[1]), words);
+    state.result = { model, device, dtype, wall, procMs, loadMs: ld.ms, words, al, firstVocal: regs[0]?.[0] ?? null, wins: wins.length };
+    stat.textContent = `Bitti: ${(wall / 1000).toFixed(1)} sn.`;
+    show();
+  } catch (err) {
+    stat.innerHTML = `<span class="bad">Hata: ${esc(err.message)}</span> — WASM ile ya da küçük modelle tekrar deneyin.`;
+    log('HATA', err.message); newWorker();
+  }
+  $('bRun').disabled = false;
+}
+
+// ---------------------------------------------------------------- 4. sonuç
+function show() {
+  const r = state.result, al = r.al, L = state.lines, T = state.truth;
+  $('res').hidden = false;
+  const ratioT = r.wall / 1000 / state.dur;
+  $('mSpeed').innerHTML = `<span class="${ratioT < 1 ? 'ok' : 'bad'}">${mmss(r.wall / 1000)} / ${mmss(state.dur)}</span>`;
+  $('mWords').textContent = `${Math.round(100 * al.matchedWords / al.totalWords)}%  (${al.matchedWords}/${al.totalWords})`;
+  const anch = al.anchored.filter(Boolean).length;
+  let fitTxt, note = '';
+  if (T) {
+    const errs = al.starts.map((s, i) => s == null ? 99 : Math.abs(s - T[i][0] / 1000));
+    const good = errs.filter(x => x <= 0.5).length;
+    fitTxt = `${Math.round(100 * good / L.length)}%`; $('mFitL').textContent = 'satır 0,5 sn içinde (gerçeğe göre)';
+    const oldGood = L.filter((l, i) => Math.abs(l[0] - T[i][0]) <= 500).length;
+    note = `Dosyadaki zamanlarla bu oran ${Math.round(100 * oldGood / L.length)}%.`;
+  } else {
+    fitTxt = `${anch}/${L.length}`; $('mFitL').textContent = 'satır kelimeyle yerine kondu';
+  }
+  $('mFit').textContent = fitTxt;
+  const diffs = al.starts.map((s, i) => s == null ? null : s - L[i][0] / 1000).filter((x, i) => x != null && al.anchored[i]).sort((a, b) => a - b);
+  const med = diffs.length ? diffs[Math.floor(diffs.length / 2)] : null;
+  note = `Vokal ${mmss(r.firstVocal)}'te başlıyor; dosya ilk satırı ${mmss(L[0][0] / 1000)}'e koyuyor. ` +
+    (med != null ? `Kelimelere göre dosya ortalama ${Math.abs(med).toFixed(1)} sn ${med < 0 ? 'geç' : 'erken'}. ` : '') + note +
+    ` Model ${r.device === 'webgpu' ? 'WebGPU' : 'WASM'} ile ${r.model.split('/')[1].replace('_timestamped', '')}; model yükleme ${(r.loadMs / 1000).toFixed(1)} sn (ilk sefer iniş dahil).`;
+  $('mNote').textContent = note;
+
+  const rows = L.map((l, i) => {
+    const s = al.starts[i], d = s == null ? null : s - l[0] / 1000;
+    const tr = T ? T[i][0] / 1000 : null;
+    const e = tr != null && s != null ? s - tr : null;
+    return `<tr><td>${i + 1}</td><td>${esc(l[1])}</td><td>${mmss(l[0] / 1000)}</td><td class="${al.anchored[i] ? '' : 'dim'}">${mmss(s)}</td><td>${d == null ? '–' : (d > 0 ? '+' : '') + d.toFixed(1)}</td><td>${al.nmatch[i]}/${al.nwords[i]}</td>${T ? `<td class="${Math.abs(e) <= 0.5 ? 'ok' : 'bad'}">${e == null ? '–' : e.toFixed(2)}</td>` : ''}</tr>`;
+  }).join('');
+  $('tbl').innerHTML = `<tr><th>#</th><th>Satır</th><th>Dosya</th><th>Yeni</th><th>Fark</th><th>Kelime</th>${T ? '<th>Hata</th>' : ''}</tr>` + rows;
+  $('heard').textContent = r.words.map(w => `${mmss(w[1])} ${w[0]}`).join('\n');
+  $('player').src = state.url;
+}
+
+function tick() {
+  const r = state.result; if (!r) return;
+  const t = $('player').currentTime, useNew = $('timesSel').value === 'new';
+  const st = state.lines.map((l, i) => useNew ? r.al.starts[i] : l[0] / 1000);
+  let cur = -1; st.forEach((s, i) => { if (s != null && s <= t) cur = i; });
+  const show = [cur - 1, cur, cur + 1].map(i => i >= 0 && i < st.length ? `<div class="${i === cur ? 'cur' : ''}">${esc(state.lines[i][1].toLocaleUpperCase('tr'))}</div>` : '<div>&nbsp;</div>');
+  $('lyr').innerHTML = show.join('');
+}
+$('player').addEventListener('timeupdate', tick);
+$('timesSel').addEventListener('change', tick);
+
+$('bCopy').addEventListener('click', async () => {
+  const r = state.result; if (!r) return;
+  const L = state.lines;
+  const txt = [`KaraokeTV kelime okuma denemesi`, `ses: ${state.name} ${mmss(state.dur)} · sözler: ${state.lyrTitle}`,
+    `model: ${r.model} ${r.device} ${JSON.stringify(r.dtype)} · yükleme ${Math.round(r.loadMs)} ms`,
+    `okuma: ${Math.round(r.wall)} ms (${r.wins} pencere) · kelime ${r.al.matchedWords}/${r.al.totalWords} · ilk vokal ${mmss(r.firstVocal)}`,
+    `gpu: ${state.env.gpu} ${state.env.gpuName || ''} f16=${state.env.f16} · ${state.env.ua}`,
+    ...L.map((l, i) => `${i + 1}\t${mmss(l[0] / 1000)}\t${mmss(r.al.starts[i])}\t${r.al.nmatch[i]}/${r.al.nwords[i]}\t${l[1]}`),
+    `--- duyulan`, r.words.map(w => `${w[1].toFixed(2)} ${w[0]}`).join(' | '), `--- kayıt`, logEl.textContent].join('\n');
+  try { await navigator.clipboard.writeText(txt); $('bCopy').textContent = 'Kopyalandı'; }
+  catch { $('heard').textContent = txt; $('bCopy').textContent = 'Kopyalanamadı: "Duyulan kelimeler" içinden seçin'; }
+});
+
+// ---------------------------------------------------------------- 5. TV testi
+async function tvTest() {
+  const ip = $('tvIp').value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, ''), port = $('tvPort').value.trim() || '8080';
+  if (!ip) { $('tvOut').innerHTML = '<b>Adres</b><span class="bad">TV adresini yazın (telefon kumandasındaki adres)</span>'; return; }
+  const base = `http://${ip}:${port}`;
+  const out = [];
+  const put = (k, v) => { out.push(`<b>${k}</b><span>${v}</span>`); $('tvOut').innerHTML = out.join(''); };
+  // a) https sayfadan http'ye fetch
+  let t0 = performance.now();
+  try {
+    const ac = new AbortController(); setTimeout(() => ac.abort(), 6000);
+    const r = await fetch(base + '/api/state', { signal: ac.signal, cache: 'no-store' });
+    const j = await r.json();
+    put('Doğrudan veri (fetch)', `<span class="ok">ÇALIŞTI</span> · ${Math.round(performance.now() - t0)} ms · sürüm ${esc(j.version || '?')}`);
+  } catch (err) {
+    const ms = Math.round(performance.now() - t0);
+    put('Doğrudan veri (fetch)', `<span class="bad">ENGELLENDİ</span> · ${ms} ms · ${esc(err.name)}: ${esc(err.message)}${ms < 1000 ? ' (anında: Safari güvenlik engeli)' : ' (zaman aşımı: ağ/adres sorunu olabilir)'}`);
+  }
+  // b) WebSocket
+  try { const ws = new WebSocket(`ws://${ip}:${port}/`); ws.close(); put('WebSocket (ws://)', '<span class="warn">açılabildi</span> (TV ws sunmuyor, yalnızca izin denendi)'); }
+  catch (err) { put('WebSocket (ws://)', `<span class="bad">ENGELLENDİ</span> · ${esc(err.name)}`); }
+  // c) resim (pasif içerik)
+  await new Promise(ok => {
+    const im = new Image(); const t = setTimeout(() => { put('Resim yükleme', 'zaman aşımı'); ok(); }, 6000);
+    im.onload = () => { clearTimeout(t); put('Resim yükleme', '<span class="ok">yüklendi</span>'); ok(); };
+    im.onerror = () => { clearTimeout(t); put('Resim yükleme', '<span class="bad">yüklenmedi</span> (Safari http resmi https\'e çeviriyor olabilir)'); ok(); };
+    im.src = base + '/api/photo?x=' + Date.now();
+  });
+  // d) http sayfayı yeni pencerede açma (pencereler arası mesaj yolu için ön koşul)
+  const w = window.open(base + '/?local=1', 'tvtest');
+  put('TV sayfasını yeni pencerede açma', w ? '<span class="ok">açıldı</span> · Pencereler arası veri için TV tarafında ek gerekiyor (sonraki adım).' : '<span class="bad">açılamadı</span> (açılır pencere engeli)');
+  log('TV testi', base, out.length, 'sonuç');
+}
+
+// ---------------------------------------------------------------- başla
+$('bSample').addEventListener('click', loadSample);
+$('file').addEventListener('change', e => { const f = e.target.files[0]; if (f) setAudio(f, f.name); });
+$('bLrc').addEventListener('click', () => loadLrc($('lrcId').value.trim()));
+$('bRun').addEventListener('click', run);
+$('bTv').addEventListener('click', tvTest);
+checkEnv();
