@@ -29,13 +29,13 @@ pre{white-space:pre-wrap;font-size:12px;color:var(--dim);max-height:200px;overfl
 <body>
 <script>
 // Her açılışta en yeni sürüm: sürüm dosyası önbelleksiz okunur, sayfa eskiyse yeni adresle yeniden açılır.
-var V = '20261218232918';
+var V = '20261218234747';
 fetch('version.txt?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.text(); }).then(function (v) {
   v = v.trim(); if (v && v !== V && location.search.indexOf('v=' + v) < 0) location.replace(location.pathname + '?v=' + v + location.hash);
 }).catch(function () { });
 </script>
 <h1>Kelime okuma denemesi</h1>
-<p class="dim"><button class="sec" onclick="fetch('version.txt?t='+Date.now(),{cache:'no-store'}).then(r=>r.text()).then(v=>location.replace(location.pathname+'?v='+v.trim()+'&t='+Date.now())).catch(()=>location.reload())">En yeni sürümü aç</button> Sürüm: <b id="ver">19.12 01:29</b></p>
+<p class="dim"><button class="sec" onclick="fetch('version.txt?t='+Date.now(),{cache:'no-store'}).then(r=>r.text()).then(v=>location.replace(location.pathname+'?v='+v.trim()+'&t='+Date.now())).catch(()=>location.reload())">En yeni sürümü aç</button> Sürüm: <b id="ver">19.12 01:47</b></p>
 <p class="dim">Whisper telefonun kendi içinde çalışır. Ses hiçbir yere gönderilmez. İlk açılışta model bir kez iner.</p>
 
 <section>
@@ -107,12 +107,9 @@ fetch('version.txt?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { 
 </section>
 
 <section>
-<h2>5. TV ile veri alışverişi</h2>
-<p class="dim">Bu sayfa https. TV'nin sayfası http. Safari bu ikisinin konuşmasına izin veriyor mu?</p>
-<div class="row">
-<input id="tvIp" placeholder="TV adresi, ör. 192.168.1.20" style="flex:1" inputmode="url">
-<input id="tvPort" value="8080" inputmode="numeric" style="width:5em" aria-label="port">
-</div>
+<h2>5. KaraokeTV 2 ile bağlantı</h2>
+<p class="dim">TV box'ta KaraokeTV 2'yi açın. Ekranda "Telefon (güvenli): https://…local-ip.sh:8443 · açık" yazar. Oradaki sayıları (ör. 192.168.1.20) buraya yazın.</p>
+<div class="row"><input id="tvIp" placeholder="TV adresi, ör. 192.168.1.20" style="flex:1" inputmode="decimal"></div>
 <div class="row"><button class="sec" id="bTv">Bağlantıyı dene</button></div>
 <div class="kv" id="tvOut"></div>
 </section>
@@ -122,6 +119,6 @@ fetch('version.txt?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { 
 <pre id="log"></pre>
 </section>
 
-<script type="module" src="app.js?v=20261218232918"></script>
+<script type="module" src="app.js?v=20261218234747"></script>
 </body>
 </html>

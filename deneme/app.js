@@ -1,5 +1,5 @@
-import { phraseOnsets, snapLines, alignLines, norm } from './sync.js?v=20261218232918';
-import { separate, maskRunner, RATE } from './sep.js?v=20261218232918';
+import { phraseOnsets, snapLines, alignLines, norm } from './sync.js?v=20261218234747';
+import { separate, maskRunner, RATE } from './sep.js?v=20261218234747';
 // KaraokeTV kelime okuma denemesi. Whisper telefonda çalışır; sözler sırayla eşleştirilir.
 const $ = id => document.getElementById(id);
 const R = 16000;
@@ -287,7 +287,7 @@ const W_SIZES = {
 
 // ---------------------------------------------------------------- 3. okuma
 let worker = null;
-function newWorker() { worker?.terminate(); worker = new Worker('worker.js?v=20261218232918', { type: 'module' }); return worker; }
+function newWorker() { worker?.terminate(); worker = new Worker('worker.js?v=20261218234747', { type: 'module' }); return worker; }
 const ask = (msg, onProgress) => new Promise((ok, no) => {
   worker.onmessage = e => { const d = e.data; if (d.type === 'dl') onProgress?.(d); else if (d.type === 'note') log(d.text); else if (d.type === 'error') no(new Error(d.message)); else ok(d); };
   worker.onerror = e => no(new Error(e.message || 'işçi açılamadı'));
@@ -408,36 +408,23 @@ $('bCopy').addEventListener('click', async () => {
 
 // ---------------------------------------------------------------- 5. TV testi
 async function tvTest() {
-  const ip = $('tvIp').value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, ''), port = $('tvPort').value.trim() || '8080';
-  if (!ip) { $('tvOut').innerHTML = '<b>Adres</b><span class="bad">TV adresini yazın (telefon kumandasındaki adres)</span>'; return; }
-  const base = `http://${ip}:${port}`;
-  const out = [];
-  const put = (k, v) => { out.push(`<b>${k}</b><span>${v}</span>`); $('tvOut').innerHTML = out.join(''); };
-  // a) https sayfadan http'ye fetch
-  let t0 = performance.now();
+  const ip = $('tvIp').value.trim().replace(/^https?:\/\//, '').replace(/[:/].*$/, '');
+  const out = $('tvOut');
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip)) { out.innerHTML = '<span class="bad">Adres 192.168.1.20 gibi dört sayı olmalı.</span>'; return; }
+  try { localStorage.setItem('ktv2-ip', ip); } catch { }
+  const url = `https://${ip.replace(/\./g, '-')}.local-ip.sh:8443/api/ping`;
+  out.textContent = 'Deneniyor… ' + url;
+  const t0 = performance.now();
   try {
-    const ac = new AbortController(); setTimeout(() => ac.abort(), 6000);
-    const r = await fetch(base + '/api/state', { signal: ac.signal, cache: 'no-store' });
+    const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 8000);
+    const r = await fetch(url, { cache: 'no-store', signal: ctl.signal }); clearTimeout(tm);
     const j = await r.json();
-    put('Doğrudan veri (fetch)', `<span class="ok">ÇALIŞTI</span> · ${Math.round(performance.now() - t0)} ms · sürüm ${esc(j.version || '?')}`);
-  } catch (err) {
-    const ms = Math.round(performance.now() - t0);
-    put('Doğrudan veri (fetch)', `<span class="bad">ENGELLENDİ</span> · ${ms} ms · ${esc(err.name)}: ${esc(err.message)}${ms < 1000 ? ' (anında: Safari güvenlik engeli)' : ' (zaman aşımı: ağ/adres sorunu olabilir)'}`);
+    out.innerHTML = `<span class="ok">Bağlandı</span> · ${esc(j.app)} ${esc(j.version)} · ${Math.round(performance.now() - t0)} ms`;
+    log('TV2 bağlantı TAMAM', url, JSON.stringify(j), Math.round(performance.now() - t0), 'ms');
+  } catch (e) {
+    out.innerHTML = `<span class="bad">Bağlanamadı</span> (${esc(e.name)}: ${esc(e.message)}). TV box'ta KaraokeTV 2 açık mı, ekranda "açık" yazıyor mu?`;
+    log('TV2 bağlantı HATA', url, e.name, e.message);
   }
-  // b) WebSocket
-  try { const ws = new WebSocket(`ws://${ip}:${port}/`); ws.close(); put('WebSocket (ws://)', '<span class="warn">açılabildi</span> (TV ws sunmuyor, yalnızca izin denendi)'); }
-  catch (err) { put('WebSocket (ws://)', `<span class="bad">ENGELLENDİ</span> · ${esc(err.name)}`); }
-  // c) resim (pasif içerik)
-  await new Promise(ok => {
-    const im = new Image(); const t = setTimeout(() => { put('Resim yükleme', 'zaman aşımı'); ok(); }, 6000);
-    im.onload = () => { clearTimeout(t); put('Resim yükleme', '<span class="ok">yüklendi</span>'); ok(); };
-    im.onerror = () => { clearTimeout(t); put('Resim yükleme', '<span class="bad">yüklenmedi</span> (Safari http resmi https\'e çeviriyor olabilir)'); ok(); };
-    im.src = base + '/api/photo?x=' + Date.now();
-  });
-  // d) http sayfayı yeni pencerede açma (pencereler arası mesaj yolu için ön koşul)
-  const w = window.open(base + '/?local=1', 'tvtest');
-  put('TV sayfasını yeni pencerede açma', w ? '<span class="ok">açıldı</span> · Pencereler arası veri için TV tarafında ek gerekiyor (sonraki adım).' : '<span class="bad">açılamadı</span> (açılır pencere engeli)');
-  log('TV testi', base, out.length, 'sonuç');
 }
 
 // ---------------------------------------------------------------- başla
@@ -453,6 +440,7 @@ $('bRun').addEventListener('click', run);
 $('bSep').addEventListener('click', sepRun);
 $('bGo').addEventListener('click', goRead);
 $('bTv').addEventListener('click', tvTest);
+try { const ip = new URLSearchParams(location.search).get('tv') || localStorage.getItem('ktv2-ip'); if (ip) $('tvIp').value = ip; } catch { }
 checkEnv();
 resume();
 try { const a = localStorage.getItem('ktv-asama'); if (a) { localStorage.removeItem('ktv-asama'); const el = document.createElement('section'); el.innerHTML = `<b class="bad">Önceki deneme çöktü:</b> ${esc(a)}`; document.body.insertBefore(el, document.body.children[2]); } } catch { }
