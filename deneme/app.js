@@ -118,7 +118,7 @@ async function getSession(dev) {
     ortMod = await import('https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs');
     ortMod.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
   }
-  if (!sessions.buf) {
+  if (!sessions[dev] && !sessions.buf) {
     const r = await fetch('spleeter2_w16.onnx');
     const total = +r.headers.get('content-length') || 39302953;
     const rd = r.body.getReader(); const parts = []; let got = 0;
@@ -128,6 +128,7 @@ async function getSession(dev) {
     sessions.buf = buf;
   }
   if (!sessions[dev]) sessions[dev] = await ortMod.InferenceSession.create(sessions.buf, { executionProviders: [dev] });
+  sessions.buf = null; // bellek: model oturuma yüklendi, ham dosyayı tutma
   return sessions[dev];
 }
 
@@ -182,6 +183,9 @@ async function sepRun() {
       st.textContent = `Ayrılıyor: %${Math.round(100 * p)} · geçen ${((performance.now() - t0) / 1000).toFixed(0)} sn`;
     });
     const ms = performance.now() - t0;
+    // bellek: ayırma bitti, modeli ekran kartından boşalt (Whisper'a yer açılsın)
+    try { await sess.release(); } catch { }
+    delete sessions[used]; delete sessions.webgpu; delete sessions.wasm;
     state.pcm = await to16kMono(res.voc[0], res.voc[1]); state.dur = state.pcm.length / R; state.sepDone = true;
     $('pAcc').src = URL.createObjectURL(wav(res.acc[0], res.acc[1], RATE));
     const vb = wav(res.voc[0], res.voc[1], RATE); $('pVoc').src = URL.createObjectURL(vb);
