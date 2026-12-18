@@ -319,6 +319,24 @@ function alignLines(lines, rec, avg = 0.33) {
   return { starts: out, nmatch, nwords, anchored, matchedWords: match.filter(x => x != null).length, totalWords: n };
 }
 
+
+// ---------------------------------------------------------------- Whisper dosyaları (Dosyalar'dan)
+const W_REPO = 'onnx-community/whisper-base_timestamped';
+const W_FILES = ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx', 'config.json', 'generation_config.json', 'preprocessor_config.json', 'tokenizer.json', 'tokenizer_config.json'];
+$('wLinks').innerHTML = W_FILES.map(f => `<li><a href="https://huggingface.co/${W_REPO}/resolve/main/${f}?download=true" download>${esc(f.split('/').pop())}</a></li>`).join('');
+$('wFiles').addEventListener('change', e => {
+  const fs = [...e.target.files];
+  const need = W_FILES.map(f => f.split('/').pop());
+  // iOS bazen indirilen dosyanın adına (1) gibi ek koyar: yalnızca bilinen adları al
+  const byName = {}; for (const f of fs) { const n = f.name.replace(/[ -]?\(\d+\)(?=\.[a-z]+$)/, ''); if (need.includes(n)) byName[n] = new File([f], n); }
+  const miss = need.filter(n => !byName[n]);
+  state.wFiles = Object.values(byName);
+  $('wFilesInfo').innerHTML = miss.length
+    ? `<span class="warn">${state.wFiles.length}/7 seçildi.</span> Eksik: ${esc(miss.join(', '))}${miss.every(n => n.endsWith('.json')) ? ' (küçük dosyalar, eksikse internetten gelir)' : ''}`
+    : `<span class="ok">7/7 seçildi</span> · ${(state.wFiles.reduce((t, f) => t + f.size, 0) / 1048576).toFixed(0)} MB · model Dosyalar'dan yüklenecek`;
+  log('whisper dosyaları:', state.wFiles.map(f => f.name).join(', '));
+});
+
 // ---------------------------------------------------------------- 3. okuma
 let worker = null;
 function newWorker() { worker?.terminate(); worker = new Worker('worker.js', { type: 'module' }); return worker; }
@@ -330,11 +348,12 @@ const ask = (msg, onProgress) => new Promise((ok, no) => {
 
 async function run() {
   $('bRun').disabled = true; $('res').hidden = true;
-  const model = $('model').value;
+  const files = state.wFiles || [];
+  const model = files.length ? W_REPO : $('model').value;
   let device = $('dev').value;
-  if (device === 'auto') device = state.env.gpu === 'var' ? 'webgpu' : 'wasm';
+  if (device === 'auto') device = files.length ? 'wasm' : (state.env.gpu === 'var' ? 'webgpu' : 'wasm');
   // bellek: en küçük dosyalar (webgpu: 41+69 MB, wasm: 23+54 MB). Eski ayar 41+124 MB idi ve Safari'yi çökertiyordu.
-  const dtype = device === 'webgpu'
+  const dtype = files.length ? { encoder_model: 'q8', decoder_model_merged: 'q8' } : device === 'webgpu'
     ? (state.env.f16 ? { encoder_model: 'fp16', decoder_model_merged: 'q4f16' } : { encoder_model: 'q8', decoder_model_merged: 'q8' })
     : { encoder_model: 'q8', decoder_model_merged: 'q8' };
   log('model:', model, device, JSON.stringify(dtype));
@@ -342,7 +361,7 @@ async function run() {
   try {
     if (!worker) newWorker();
     stat.textContent = 'Model yükleniyor…'; try { localStorage.setItem('ktv-asama', 'Whisper modeli yüklenirken (' + device + ')'); } catch { }
-    const ld = await ask({ type: 'load', model, device, dtype }, d => {
+    const ld = await ask({ type: 'load', model, device, dtype, files }, d => {
       pb.style.width = (100 * d.loaded / d.total).toFixed(1) + '%';
       stat.textContent = `Model iniyor: ${(d.loaded / 1048576).toFixed(0)} / ${(d.total / 1048576).toFixed(0)} MB`;
     });

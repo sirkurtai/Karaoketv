@@ -2,6 +2,19 @@
 import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 
 env.allowLocalModels = false;
+
+// Dosyalardan seçilen model dosyaları (internetten indirmeden). Adı eşleşmeyen küçük dosyalar
+// tarayıcı önbelleğinden ya da internetten gelir.
+let picked = {};
+const nameOf = k => String(k && k.url || k).split('?')[0].split('/').pop();
+env.customCache = {
+  async match(k) {
+    const f = picked[nameOf(k)];
+    if (f) return new Response(f, { headers: { 'content-length': String(f.size) } });
+    try { return await (await caches.open('transformers-cache')).match(k); } catch { return undefined; }
+  },
+  async put(k, r) { try { const n = +r.headers.get('content-length'); if (!n || n < 5e6) await (await caches.open('transformers-cache')).put(k, r); } catch { } }
+};
 let asr = null, loadedKey = '';
 
 async function load({ model, device, dtype }) {
@@ -25,6 +38,7 @@ onmessage = async e => {
   const m = e.data;
   try {
     if (m.type === 'load') {
+      if (m.files && m.files.length) { picked = {}; for (const f of m.files) picked[f.name] = f; env.useCustomCache = true; }
       const t0 = performance.now();
       await load(m);
       postMessage({ type: 'loaded', ms: performance.now() - t0 });
