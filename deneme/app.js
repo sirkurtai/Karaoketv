@@ -1,4 +1,4 @@
-import { separate, maskRunner, RATE } from './sep.js';
+import { separate, maskRunner, RATE } from './sep.js?v=20261218212921';
 // KaraokeTV kelime okuma denemesi. Whisper telefonda çalışır; sözler sırayla eşleştirilir.
 const $ = id => document.getElementById(id);
 const R = 16000;
@@ -347,7 +347,7 @@ $('wFiles').addEventListener('change', e => {
 
 // ---------------------------------------------------------------- 3. okuma
 let worker = null;
-function newWorker() { worker?.terminate(); worker = new Worker('worker.js', { type: 'module' }); return worker; }
+function newWorker() { worker?.terminate(); worker = new Worker('worker.js?v=20261218212921', { type: 'module' }); return worker; }
 const ask = (msg, onProgress) => new Promise((ok, no) => {
   worker.onmessage = e => { const d = e.data; if (d.type === 'dl') onProgress?.(d); else if (d.type === 'error') no(new Error(d.message)); else ok(d); };
   worker.onerror = e => no(new Error(e.message || 'işçi açılamadı'));

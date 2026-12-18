@@ -27,7 +27,15 @@ pre{white-space:pre-wrap;font-size:12px;color:var(--dim);max-height:200px;overfl
 </style>
 </head>
 <body>
+<script>
+// Her açılışta en yeni sürüm: sürüm dosyası önbelleksiz okunur, sayfa eskiyse yeni adresle yeniden açılır.
+var V = '20261218212921';
+fetch('version.txt?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.text(); }).then(function (v) {
+  v = v.trim(); if (v && v !== V && location.search.indexOf('v=' + v) < 0) location.replace(location.pathname + '?v=' + v + location.hash);
+}).catch(function () { });
+</script>
 <h1>Kelime okuma denemesi</h1>
+<p class="dim">Sürüm: <b id="ver">18.12 23:29</b></p>
 <p class="dim">Whisper telefonun kendi içinde çalışır. Ses hiçbir yere gönderilmez. İlk açılışta model bir kez iner.</p>
 
 <section>
@@ -126,6 +134,6 @@ pre{white-space:pre-wrap;font-size:12px;color:var(--dim);max-height:200px;overfl
 <pre id="log"></pre>
 </section>
 
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=20261218212921"></script>
 </body>
 </html>
