@@ -75,7 +75,7 @@ onmessage = async e => {
       postMessage({ type: 'loaded', ms: performance.now() - t0 });
     } else if (m.type === 'run') {
       const t0 = performance.now();
-      const out = await asr(m.audio, { language: m.language || null, task: 'transcribe', return_timestamps: 'word' });
+      const out = await asr(m.audio, { language: m.language || null, task: 'transcribe', return_timestamps: 'word', max_new_tokens: 112 });
       const words = (out.chunks || []).map(c => [c.text.trim(), (c.timestamp[0] ?? 0) + m.offset, (c.timestamp[1] ?? c.timestamp[0] ?? 0) + m.offset]);
       postMessage({ type: 'done', i: m.i, words, text: out.text, ms: performance.now() - t0 });
     }
