@@ -29,13 +29,13 @@ pre{white-space:pre-wrap;font-size:12px;color:var(--dim);max-height:200px;overfl
 <body>
 <script>
 // Her açılışta en yeni sürüm: sürüm dosyası önbelleksiz okunur, sayfa eskiyse yeni adresle yeniden açılır.
-var V = '20261218214016';
+var V = '20261218215601';
 fetch('version.txt?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.text(); }).then(function (v) {
   v = v.trim(); if (v && v !== V && location.search.indexOf('v=' + v) < 0) location.replace(location.pathname + '?v=' + v + location.hash);
 }).catch(function () { });
 </script>
 <h1>Kelime okuma denemesi</h1>
-<p class="dim"><button class="sec" onclick="fetch('version.txt?t='+Date.now(),{cache:'no-store'}).then(r=>r.text()).then(v=>location.replace(location.pathname+'?v='+v.trim()+'&t='+Date.now())).catch(()=>location.reload())">En yeni sürümü aç</button> Sürüm: <b id="ver">18.12 23:40</b></p>
+<p class="dim"><button class="sec" onclick="fetch('version.txt?t='+Date.now(),{cache:'no-store'}).then(r=>r.text()).then(v=>location.replace(location.pathname+'?v='+v.trim()+'&t='+Date.now())).catch(()=>location.reload())">En yeni sürümü aç</button> Sürüm: <b id="ver">18.12 23:56</b></p>
 <p class="dim">Whisper telefonun kendi içinde çalışır. Ses hiçbir yere gönderilmez. İlk açılışta model bir kez iner.</p>
 
 <section>
@@ -46,7 +46,6 @@ fetch('version.txt?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { 
 <section>
 <h2>2. Ses ve sözler</h2>
 <div class="row">
-<button class="sec" id="bSample">Örnek ses (yapay, 2:50)</button>
 <label class="row" style="margin:0"><button class="sec" onclick="document.getElementById('file').click()">Dosya seç…</button>
 <input type="file" id="file" accept="audio/*,.wav,.mp3,.m4a" hidden></label>
 </div>
@@ -82,21 +81,10 @@ fetch('version.txt?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { 
 <section>
 <h2>3. Okuma</h2>
 <div class="row">
-<select id="model">
-<option value="onnx-community/whisper-base_timestamped">Whisper base (küçük, hızlı)</option>
-<option value="onnx-community/whisper-tiny_timestamped">Whisper tiny (en az bellek)</option>
-<option value="onnx-community/whisper-small_timestamped">Whisper small (daha doğru)</option>
-</select>
-<select id="dev"><option value="auto">Otomatik</option><option value="webgpu">WebGPU</option><option value="wasm">WASM (işlemci)</option></select>
+<select id="lang" aria-label="Dil"><option value="turkish">Türkçe</option><option value="">Dili kendisi bulsun</option></select>
+<select id="wSize" aria-label="Model"><option value="small">Whisper base · 77 MB · işlemci</option><option value="big">Whisper base · 160 MB · ekran kartı (iPhone'da çöktü)</option></select>
 </div>
-<details id="wFilesBox"><summary>Whisper'ı Dosyalar'dan yükle (internetsiz)</summary>
-<div class="row"><select id="wSet" aria-label="Model boyu"></select></div>
-<p class="dim">Aşağıdaki 7 dosyayı bir kez indirin (Dosyalar → İndirilenler'e gider). Sonra her seferinde buradan hepsini birlikte seçin; model internetten inmez.</p>
-<ol class="dim" id="wLinks"></ol>
-<div class="row"><button class="sec" onclick="document.getElementById('wFiles').click()">Dosyalardan seç…</button>
-<input type="file" id="wFiles" multiple hidden></div>
-<p class="dim" id="wFilesInfo">Seçilmedi: model internetten iner.</p>
-</details>
+<p class="dim">Model bu siteden bir kez iner ve telefonda kalır; sonraki açılışlarda inmez.</p>
 <div class="row"><button id="bRun" disabled>Kelimeleri oku</button></div>
 <p id="stat" class="dim">Ses ve sözler hazır olunca başlar.</p>
 <div class="bar"><i id="pb"></i></div>
@@ -134,6 +122,6 @@ fetch('version.txt?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { 
 <pre id="log"></pre>
 </section>
 
-<script type="module" src="app.js?v=20261218214016"></script>
+<script type="module" src="app.js?v=20261218215601"></script>
 </body>
 </html>

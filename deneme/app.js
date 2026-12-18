@@ -1,4 +1,4 @@
-import { separate, maskRunner, RATE } from './sep.js?v=20261218214016';
+import { separate, maskRunner, RATE } from './sep.js?v=20261218215601';
 // KaraokeTV kelime okuma denemesi. Whisper telefonda çalışır; sözler sırayla eşleştirilir.
 const $ = id => document.getElementById(id);
 const R = 16000;
@@ -100,13 +100,6 @@ async function loadLrc(id) {
   ready();
 }
 
-async function loadSample() {
-  $('audioInfo').textContent = 'Örnek iniyor…';
-  const [a, j] = await Promise.all([fetch('ornek.mp3').then(r => r.blob()), fetch('ornek.json').then(r => r.json())]);
-  state.lines = j.lines; state.truth = j.truth; state.lyrTitle = j.title;
-  $('lyrInfo').textContent = `${j.title} · ${j.lines.length} satır · dosyadaki zamanlar bilerek 30 sn geç (doğrusu biliniyor)`;
-  await setAudio(a, 'ornek.mp3');
-}
 
 function ready() { $('bSep').disabled = !state.blob; if (state.blob && !state.sepDone) $('sepStat').textContent = 'Hazır.'; $('bRun').disabled = !(state.pcm && state.lines); if (state.pcm && state.lines) $('stat').textContent = 'Hazır.'; }
 
@@ -339,57 +332,34 @@ function alignLines(lines, rec, avg = 0.33) {
 
 
 // ---------------------------------------------------------------- Whisper dosyaları (Dosyalar'dan)
-const W_REPO = 'onnx-community/whisper-base_timestamped';
-const W_SETS = {
-  big: { label: '160 MB · ekran kartı (eski ayar)', device: 'webgpu', dtype: { encoder_model: 'fp16', decoder_model_merged: 'q4' }, onnx: ['onnx/encoder_model_fp16.onnx', 'onnx/decoder_model_merged_q4.onnx'] },
-  small: { label: '77 MB · işlemci (q8)', device: 'wasm', dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, onnx: ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx'] }
+const W_SIZES = {
+  big: { device: 'webgpu', dtype: { encoder_model: 'fp16', decoder_model_merged: 'q4' }, label: '160 MB ekran kartı', mb: 166 },
+  small: { device: 'wasm', dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, label: '77 MB işlemci', mb: 78 }
 };
-const W_JSON = ['config.json', 'generation_config.json', 'preprocessor_config.json', 'tokenizer.json', 'tokenizer_config.json'];
-const wSet = () => W_SETS[$('wSet').value];
-const wList = () => [...wSet().onnx, ...W_JSON];
-function wLinks() { $('wLinks').innerHTML = wList().map(f => `<li><a href="https://huggingface.co/${W_REPO}/resolve/main/${f}?download=true" download>${esc(f.split('/').pop())}</a></li>`).join(''); }
-$('wSet').innerHTML = Object.entries(W_SETS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
-$('wSet').addEventListener('change', () => { wLinks(); state.wFiles = null; $('wFilesInfo').textContent = 'Seçilmedi.'; });
-wLinks();
-$('wFiles').addEventListener('change', e => {
-  const fs = [...e.target.files];
-  const need = wList().map(f => f.split('/').pop());
-  const byName = {}; for (const f of fs) { const n = f.name.replace(/[ -]?\(\d+\)(?=\.[a-z]+$)/, ''); if (need.includes(n)) byName[n] = new File([f], n); }
-  const miss = need.filter(n => !byName[n]);
-  state.wFiles = Object.values(byName);
-  $('wFilesInfo').innerHTML = miss.length
-    ? `<span class="warn">${state.wFiles.length}/${need.length} seçildi.</span> Eksik: ${esc(miss.join(', '))}${miss.every(n => n.endsWith('.json')) ? ' (küçük dosyalar, eksikse internetten gelir)' : ''}`
-    : `<span class="ok">${need.length}/${need.length} seçildi</span> · ${(state.wFiles.reduce((t, f) => t + f.size, 0) / 1048576).toFixed(0)} MB · model Dosyalar'dan yüklenecek`;
-  log('whisper dosyaları:', state.wFiles.map(f => f.name).join(', '));
-});
 
 // ---------------------------------------------------------------- 3. okuma
 let worker = null;
-function newWorker() { worker?.terminate(); worker = new Worker('worker.js?v=20261218214016', { type: 'module' }); return worker; }
+function newWorker() { worker?.terminate(); worker = new Worker('worker.js?v=20261218215601', { type: 'module' }); return worker; }
 const ask = (msg, onProgress) => new Promise((ok, no) => {
-  worker.onmessage = e => { const d = e.data; if (d.type === 'dl') onProgress?.(d); else if (d.type === 'error') no(new Error(d.message)); else ok(d); };
+  worker.onmessage = e => { const d = e.data; if (d.type === 'dl') onProgress?.(d); else if (d.type === 'note') log(d.text); else if (d.type === 'error') no(new Error(d.message)); else ok(d); };
   worker.onerror = e => no(new Error(e.message || 'işçi açılamadı'));
   worker.postMessage(msg, msg.audio ? [msg.audio.buffer] : []);
 });
 
 async function run() {
   $('bRun').disabled = true; $('res').hidden = true;
-  const files = state.wFiles || [];
-  const model = files.length ? W_REPO : $('model').value;
-  let device = $('dev').value;
-  if (device === 'auto') device = files.length ? wSet().device : (state.env.gpu === 'var' ? 'webgpu' : 'wasm');
-  // bellek: en küçük dosyalar (webgpu: 41+69 MB, wasm: 23+54 MB). Eski ayar 41+124 MB idi ve Safari'yi çökertiyordu.
-  const dtype = files.length ? (device === wSet().device ? wSet().dtype : { encoder_model: 'q8', decoder_model_merged: 'q8' }) : device === 'webgpu'
-    ? (state.env.f16 ? { encoder_model: 'fp16', decoder_model_merged: 'q4' } : { encoder_model: 'q8', decoder_model_merged: 'q8' })
-    : { encoder_model: 'q8', decoder_model_merged: 'q8' };
+  const sz = W_SIZES[$('wSize').value];
+  let device = sz.device, dtype = sz.dtype;
+  if (device === 'webgpu' && state.env.gpu !== 'var') { device = 'wasm'; }
+  const model = 'whisper-base ' + sz.label;
   log('model:', model, device, JSON.stringify(dtype));
   const pb = $('pb'), stat = $('stat');
   try {
     if (!worker) newWorker();
     stat.textContent = 'Model yükleniyor…'; try { localStorage.setItem('ktv-asama', 'Whisper modeli yüklenirken (' + device + ')'); } catch { }
-    const ld = await ask({ type: 'load', model, device, dtype, files }, d => {
-      pb.style.width = (100 * d.loaded / d.total).toFixed(1) + '%';
-      stat.textContent = `Model iniyor: ${(d.loaded / 1048576).toFixed(0)} / ${(d.total / 1048576).toFixed(0)} MB`;
+    const ld = await ask({ type: 'load', device, dtype }, d => {
+      pb.style.width = Math.min(100, 100 * d.loaded / 1048576 / sz.mb).toFixed(1) + '%';
+      stat.textContent = `Model iniyor (yalnızca ilk sefer): ${(d.loaded / 1048576).toFixed(0)} / ${sz.mb} MB`;
     });
     log('model hazır', Math.round(ld.ms), 'ms');
 
@@ -404,7 +374,7 @@ async function run() {
       const audio = state.pcm.slice(Math.floor(s * R), Math.floor(e * R));
       stat.textContent = `Okunuyor: ${k + 1}/${wins.length} · ${mmss(s)}–${mmss(e)} · geçen ${((performance.now() - t0) / 1000).toFixed(0)} sn`;
       try { localStorage.setItem('ktv-asama', `Okurken, pencere ${k + 1}/${wins.length} (${device})`); } catch { }
-      const r = await ask({ type: 'run', audio, offset: s, i: k });
+      const r = await ask({ type: 'run', audio, offset: s, i: k, language: $('lang').value || null });
       procMs += r.ms; doneS += e - s;
       words.push(...r.words.filter(w => w[0]));
       pb.style.width = (100 * doneS / vocalS).toFixed(1) + '%';
@@ -445,7 +415,7 @@ function show() {
   const med = diffs.length ? diffs[Math.floor(diffs.length / 2)] : null;
   note = `Vokal ${mmss(r.firstVocal)}'te başlıyor; dosya ilk satırı ${mmss(L[0][0] / 1000)}'e koyuyor. ` +
     (med != null ? `Kelimelere göre dosya ortalama ${Math.abs(med).toFixed(1)} sn ${med < 0 ? 'geç' : 'erken'}. ` : '') + note +
-    ` Model ${r.device === 'webgpu' ? 'WebGPU' : 'WASM'} ile ${r.model.split('/')[1].replace('_timestamped', '')}; model yükleme ${(r.loadMs / 1000).toFixed(1)} sn (ilk sefer iniş dahil).`;
+    ` Model ${r.device === 'webgpu' ? 'WebGPU' : 'WASM'} ile ${r.model}; model yükleme ${(r.loadMs / 1000).toFixed(1)} sn (ilk sefer iniş dahil).`;
   $('mNote').textContent = note;
 
   const rows = L.map((l, i) => {
@@ -519,7 +489,6 @@ async function tvTest() {
 }
 
 // ---------------------------------------------------------------- başla
-$('bSample').addEventListener('click', loadSample);
 $('file').addEventListener('change', async e => {
   const f = e.target.files[0]; if (!f) return;
   // kendi şarkısı seçilince örnek şarkının sözleri silinir, kutudaki LRCLIB sözleri kendiliğinden gelir
@@ -535,3 +504,6 @@ $('bTv').addEventListener('click', tvTest);
 checkEnv();
 resume();
 try { const a = localStorage.getItem('ktv-asama'); if (a) { localStorage.removeItem('ktv-asama'); const el = document.createElement('section'); el.innerHTML = `<b class="bad">Önceki deneme çöktü:</b> ${esc(a)}`; document.body.insertBefore(el, document.body.children[2]); } } catch { }
+
+// otomatik test için (sayfanın işleyişini değiştirmez)
+window.__ktv = { state, setLines(lines, truth, title) { state.lines = lines; state.truth = truth || null; state.lyrTitle = title || ''; $('lyrInfo').textContent = `${title} · ${lines.length} satır`; ready(); } };
