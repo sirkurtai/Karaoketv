@@ -1,1 +1,1 @@
-{"versionCode": 44, "versionName": "1.0.44", "apk": "https://raw.githubusercontent.com/sirkurtai/Karaoketv/main/KaraokeTV.apk", "notes": "Arka plan ayrıştırmasındaki GPU hatası düzeltildi; sözler şarkıcının ilk girişine göre başlar"}
+{"versionCode": 50, "versionName": "1.0.50", "apk": "https://raw.githubusercontent.com/sirkurtai/Karaoketv/main/KaraokeTV.apk", "notes": "Yeni: 'Sadece sözü olan şarkılar' araması (sözler ve ses aynı kayıttan), karaoke videosu önerisi, doğrulanmayan sözler kıta kıta, yazılan zamanların kayma/hız düzeltmesi"}

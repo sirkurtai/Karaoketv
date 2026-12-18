@@ -130,6 +130,11 @@
   <div class="bar"><div id="prog"></div></div>
   <div class="times"><span id="pos">0:00</span><span id="dur">0:00</span></div>
   <div class="lockmsg hidden" id="lockMsg"></div>
+  <div class="hidden" id="kOffer" style="background:var(--card2);border-radius:14px;padding:12px;margin:10px 0;text-align:center">
+    <div style="font-size:14px">🎬 Bu şarkının <b>karaoke videosu</b> bulundu: sözler videonun içinde, zamanlaması kusursuz.</div>
+    <div class="info" id="kOfferTitle" style="margin:6px 0"></div>
+    <div class="row" style="margin:0"><button onclick="cmd('karaoke',0)">Hayır</button><button class="main" onclick="cmd('karaoke',1)">Karaoke videosunu aç</button></div>
+  </div>
   <div class="ctl">
   <div class="row">
     <button onclick="cmd('seek',-10)">⏪ 10</button>
@@ -152,6 +157,10 @@
     <button onclick="cmd('textpos','orig')" id="tpOrig">Orijinal</button>
   </div>
   <div class="info hidden" id="videoInfo"></div>
+  <div class="row hidden" id="verseRow">
+    <button onclick="cmd('verse',-1)">◀ Önceki kıta</button>
+    <button class="main" onclick="cmd('verse',1)" id="verseNext">Sonraki kıta ▶</button>
+  </div>
   <div class="row" id="lyrRow">
     <button id="lyrBtn" onclick="cmd('lyrics', state && state.lyricsOn ? 0 : 1)">📝 Söz</button>
     <button onclick="cmd('offset',-500)" title="Sözler önde gidiyorsa">⏪ Söz</button>
@@ -179,6 +188,9 @@
       <button class="main" onclick="search()" style="flex:none;padding:12px 16px">Ara</button>
     </div>
     <div class="sugg" id="sugg"></div>
+    <div class="opts" style="margin-bottom:6px">
+      <label><input type="checkbox" id="lmode"> 📖 Sadece sözü olan şarkılar (en iyi senkron)</label>
+    </div>
     <div class="opts">
       <label><input type="checkbox" id="kara"> "karaoke" ekle</label>
       <input type="text" id="singer" placeholder="Söyleyen (isim)" style="max-width:52%">
@@ -425,6 +437,12 @@ async function saveSyncRecord() {
 
 function renderVideo(s) {
   const v = !!s.videoMode && !!s.current;
+  const ko = s.karaokeOffer && s.current && !v && s.me && s.me.canControl;
+  $('kOffer').classList.toggle('hidden', !ko);
+  if (ko) $('kOfferTitle').textContent = s.karaokeOffer.title;
+  const st = !!s.current && !v && !!s.staticMode && !s.offsetManual && s.verseCount > 0;
+  $('verseRow').classList.toggle('hidden', !st);
+  if (st) $('verseNext').textContent = 'Sonraki kıta ▶ (' + (s.verse + 1) + '/' + s.verseCount + ')';
   $('videoRow').classList.toggle('hidden', !v);
   $('videoInfo').classList.toggle('hidden', !v);
   $('vocalBlock').classList.toggle('hidden', v);
@@ -652,10 +670,72 @@ async function poll() {
   setTimeout(poll, 1000);
 }
 
+// "Songs with lyrics": the list comes from the lyrics database; the TV then finds the very
+// same recording on YouTube, so the words and the sound belong together
+let lyricMode = false;
+try { lyricMode = localStorage.getItem('lmode') === '1'; } catch (e) {}
+$('lmode').checked = lyricMode;
+$('lmode').addEventListener('change', () => {
+  lyricMode = $('lmode').checked;
+  try { localStorage.setItem('lmode', lyricMode ? '1' : '0'); } catch (e) {}
+  toast(lyricMode ? '📖 Sadece sözü olan şarkılar aranacak (senkron için en iyisi)' : '🔍 YouTube araması');
+  if ($('q').value.trim()) search();
+});
+
+async function lsearch(q) {
+  $('resCard').classList.remove('hidden');
+  $('results').innerHTML = '<div class="spin">Sözlü şarkılar aranıyor…</div>';
+  try {
+    const j = await api('/api/lsearch', { q });
+    lastResults = j.results.map(r => Object.assign({ lyric: true }, r));
+    $('results').innerHTML = lastResults.length === 0 ? '<div class="empty">Sözü olan şarkı bulunamadı. 📖 Sözlü şarkılar kutusunu kapatıp YouTube\'da arayabilirsin.</div>' : lastResults.map((r, i) => `
+      <div class="item">
+        <div class="info" style="text-align:left">
+          <div class="t">${esc(r.artist)} — ${esc(r.track)}</div>
+          <div class="s">${r.synced ? '⏱ zamanlı söz' : '📝 zamansız söz (kıta kıta)'}${r.duration > 0 ? ' • ' + fmtSec(Math.round(r.duration)) : ''}${r.album ? ' • ' + esc(r.album) : ''}</div>
+          <div class="acts">
+            <button class="main" onclick="ladd(${i},'end')">+ Sıraya</button>
+            ${state && state.me && state.me.admin ? `<button onclick="ladd(${i},'next')">Sıradaki</button>` : ''}
+            <button class="pink" onclick="ladd(${i},'now')">▶ Şimdi</button>
+          </div>
+        </div>
+      </div>`).join('');
+  } catch (e) {
+    $('results').innerHTML = '<div class="empty">Arama başarısız: ' + esc(e.message) + '</div>';
+  }
+}
+
+async function ladd(i, mode, force, dup) {
+  const r = lastResults[i];
+  const singer = $('singer').value.trim();
+  try { localStorage.setItem('singer', singer); } catch (e) {}
+  toast('YouTube\'da aynı kayıt aranıyor…');
+  try {
+    const s = await api('/api/ladd', { lid: r.id, artist: r.artist, track: r.track, duration: r.duration, singer, mode,
+      force: force ? 1 : 0, dup: dup ? 1 : 0 });
+    if (s.novideo) { toast('Bu şarkı YouTube\'da bulunamadı', true); return; }
+    if (s.closest) {
+      const d = Math.round(s.closest.diff);
+      if (confirm('YouTube\'da bu kaydın aynısı (aynı süre) bulunamadı.\nEn yakını: ' + s.closest.title + ' (' + d + ' sn farklı).\nEklersem sözler önce kıta kıta gösterilir, vokalle doğrulanırsa akar. Ekleyeyim mi?'))
+        return ladd(i, mode, true, dup);
+      toast('Eklenmedi'); return;
+    }
+    if (s.duplicate !== undefined) {
+      const where = s.duplicate === 0 ? 'şu an çalıyor' : 'zaten sırada (' + s.duplicate + '. sırada)';
+      if (confirm('Bu şarkı ' + where + '.\nYine de eklemek istediğine emin misin?')) return ladd(i, mode, force, true);
+      toast('Eklenmedi'); return;
+    }
+    render(s);
+    const how = s.exact ? '✓ Aynı kayıt bulundu' : '≈ En yakın kayıt';
+    toast(how + (s.added === 0 ? ' — çalınıyor' : ' — ' + s.added + '. sıradasın'));
+  } catch (e) { toast('Eklenemedi: ' + (e.message || ''), true); }
+}
+
 async function search(text) {
   let q = (text ?? $('q').value).trim();
   if (!q) return;
   $('q').value = q; $('q').blur(); $('sugg').innerHTML = '';
+  if (lyricMode) return lsearch(q);
   if ($('kara').checked && !/karaoke/i.test(q)) q += ' karaoke';
   $('resCard').classList.remove('hidden');
   $('results').innerHTML = '<div class="spin">Aranıyor…</div>';
