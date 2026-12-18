@@ -1,4 +1,4 @@
-import { separate, maskRunner, RATE } from './sep.js?v=20261218212928';
+import { separate, maskRunner, RATE } from './sep.js?v=20261218213107';
 // KaraokeTV kelime okuma denemesi. Whisper telefonda çalışır; sözler sırayla eşleştirilir.
 const $ = id => document.getElementById(id);
 const R = 16000;
@@ -347,7 +347,7 @@ $('wFiles').addEventListener('change', e => {
 
 // ---------------------------------------------------------------- 3. okuma
 let worker = null;
-function newWorker() { worker?.terminate(); worker = new Worker('worker.js?v=20261218212928', { type: 'module' }); return worker; }
+function newWorker() { worker?.terminate(); worker = new Worker('worker.js?v=20261218213107', { type: 'module' }); return worker; }
 const ask = (msg, onProgress) => new Promise((ok, no) => {
   worker.onmessage = e => { const d = e.data; if (d.type === 'dl') onProgress?.(d); else if (d.type === 'error') no(new Error(d.message)); else ok(d); };
   worker.onerror = e => no(new Error(e.message || 'işçi açılamadı'));
@@ -362,7 +362,7 @@ async function run() {
   if (device === 'auto') device = files.length ? wSet().device : (state.env.gpu === 'var' ? 'webgpu' : 'wasm');
   // bellek: en küçük dosyalar (webgpu: 41+69 MB, wasm: 23+54 MB). Eski ayar 41+124 MB idi ve Safari'yi çökertiyordu.
   const dtype = files.length ? (device === wSet().device ? wSet().dtype : { encoder_model: 'q8', decoder_model_merged: 'q8' }) : device === 'webgpu'
-    ? (state.env.f16 ? { encoder_model: 'fp16', decoder_model_merged: 'q4f16' } : { encoder_model: 'q8', decoder_model_merged: 'q8' })
+    ? (state.env.f16 ? { encoder_model: 'fp16', decoder_model_merged: 'q4' } : { encoder_model: 'q8', decoder_model_merged: 'q8' })
     : { encoder_model: 'q8', decoder_model_merged: 'q8' };
   log('model:', model, device, JSON.stringify(dtype));
   const pb = $('pb'), stat = $('stat');
