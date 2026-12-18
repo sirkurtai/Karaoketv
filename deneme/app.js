@@ -1,4 +1,4 @@
-import { separate, maskRunner, RATE } from './sep.js?v=20261218213107';
+import { separate, maskRunner, RATE } from './sep.js?v=20261218213628';
 // KaraokeTV kelime okuma denemesi. Whisper telefonda çalışır; sözler sırayla eşleştirilir.
 const $ = id => document.getElementById(id);
 const R = 16000;
@@ -117,8 +117,25 @@ async function getSession(dev) {
   if (!ortMod) {
     ortMod = await import('https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs');
     ortMod.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+    // motorun 29 MB'lık dosyası da telefonda kalsın
+    try {
+      const u = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.asyncify.wasm';
+      const st = await caches.open('ktv-ayirma-1');
+      let r = await st.match(u);
+      if (!r) { $('sepStat').textContent = 'Ayırma motoru iniyor (29 MB, bir kez)…'; const f = await fetch(u); if (f.ok) { await st.put(u, f.clone()); r = f; log('ayırma motoru telefona kaydedildi'); } }
+      else log('ayırma motoru telefondan (indirme yok)');
+      if (r) ortMod.env.wasm.wasmBinary = await r.arrayBuffer();
+    } catch (e) { log('motor önbelleği', e.message); }
   }
   if (!sessions[dev] && !sessions.buf) {
+    // modeli kalıcı depoya koy: bir kez iner, sonra hep telefondan gelir
+    try { await navigator.storage?.persist?.(); } catch { }
+    let store = null; try { store = await caches.open('ktv-ayirma-1'); } catch { }
+    const cached = store && await store.match('spleeter2_w16.onnx');
+    if (cached) { sessions.buf = new Uint8Array(await cached.arrayBuffer()); log('ayırma modeli telefondan (indirme yok)'); }
+  }
+  if (!sessions[dev] && !sessions.buf) {
+    let store = null; try { store = await caches.open('ktv-ayirma-1'); } catch { }
     const r = await fetch('spleeter2_w16.onnx');
     const total = +r.headers.get('content-length') || 39302953;
     const rd = r.body.getReader(); const parts = []; let got = 0;
@@ -126,6 +143,7 @@ async function getSession(dev) {
       $('sepPb').style.width = (100 * got / total).toFixed(1) + '%'; $('sepStat').textContent = `Model iniyor: ${(got / 1048576).toFixed(0)} / ${(total / 1048576).toFixed(0)} MB`; }
     const buf = new Uint8Array(got); let o = 0; for (const p of parts) { buf.set(p, o); o += p.length; }
     sessions.buf = buf;
+    try { await store?.put('spleeter2_w16.onnx', new Response(buf, { headers: { 'content-type': 'application/octet-stream' } })); log('ayırma modeli telefona kaydedildi'); } catch (e) { log('model kaydedilemedi', e.message); }
   }
   if (!sessions[dev]) sessions[dev] = await ortMod.InferenceSession.create(sessions.buf, { executionProviders: [dev] });
   sessions.buf = null; // bellek: model oturuma yüklendi, ham dosyayı tutma
@@ -347,7 +365,7 @@ $('wFiles').addEventListener('change', e => {
 
 // ---------------------------------------------------------------- 3. okuma
 let worker = null;
-function newWorker() { worker?.terminate(); worker = new Worker('worker.js?v=20261218213107', { type: 'module' }); return worker; }
+function newWorker() { worker?.terminate(); worker = new Worker('worker.js?v=20261218213628', { type: 'module' }); return worker; }
 const ask = (msg, onProgress) => new Promise((ok, no) => {
   worker.onmessage = e => { const d = e.data; if (d.type === 'dl') onProgress?.(d); else if (d.type === 'error') no(new Error(d.message)); else ok(d); };
   worker.onerror = e => no(new Error(e.message || 'işçi açılamadı'));
