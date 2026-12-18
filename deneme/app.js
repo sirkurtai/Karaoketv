@@ -333,14 +333,15 @@ async function run() {
   const model = $('model').value;
   let device = $('dev').value;
   if (device === 'auto') device = state.env.gpu === 'var' ? 'webgpu' : 'wasm';
+  // bellek: en küçük dosyalar (webgpu: 41+69 MB, wasm: 23+54 MB). Eski ayar 41+124 MB idi ve Safari'yi çökertiyordu.
   const dtype = device === 'webgpu'
-    ? { encoder_model: state.env.f16 ? 'fp16' : 'fp32', decoder_model_merged: 'q4' }
+    ? (state.env.f16 ? { encoder_model: 'fp16', decoder_model_merged: 'q4f16' } : { encoder_model: 'q8', decoder_model_merged: 'q8' })
     : { encoder_model: 'q8', decoder_model_merged: 'q8' };
   log('model:', model, device, JSON.stringify(dtype));
   const pb = $('pb'), stat = $('stat');
   try {
     if (!worker) newWorker();
-    stat.textContent = 'Model yükleniyor…';
+    stat.textContent = 'Model yükleniyor…'; try { localStorage.setItem('ktv-asama', 'Whisper modeli yüklenirken (' + device + ')'); } catch { }
     const ld = await ask({ type: 'load', model, device, dtype }, d => {
       pb.style.width = (100 * d.loaded / d.total).toFixed(1) + '%';
       stat.textContent = `Model iniyor: ${(d.loaded / 1048576).toFixed(0)} / ${(d.total / 1048576).toFixed(0)} MB`;
@@ -357,6 +358,7 @@ async function run() {
       const [s, e] = wins[k];
       const audio = state.pcm.slice(Math.floor(s * R), Math.floor(e * R));
       stat.textContent = `Okunuyor: ${k + 1}/${wins.length} · ${mmss(s)}–${mmss(e)} · geçen ${((performance.now() - t0) / 1000).toFixed(0)} sn`;
+      try { localStorage.setItem('ktv-asama', `Okurken, pencere ${k + 1}/${wins.length} (${device})`); } catch { }
       const r = await ask({ type: 'run', audio, offset: s, i: k });
       procMs += r.ms; doneS += e - s;
       words.push(...r.words.filter(w => w[0]));
@@ -366,7 +368,7 @@ async function run() {
     const wall = performance.now() - t0;
     const al = alignLines(state.lines.map(l => l[1]), words);
     state.result = { model, device, dtype, wall, procMs, loadMs: ld.ms, words, al, firstVocal: regs[0]?.[0] ?? null, wins: wins.length };
-    stat.textContent = `Bitti: ${(wall / 1000).toFixed(1)} sn.`;
+    stat.textContent = `Bitti: ${(wall / 1000).toFixed(1)} sn.`; try { localStorage.removeItem('ktv-asama'); } catch { }
     show();
   } catch (err) {
     stat.innerHTML = `<span class="bad">Hata: ${esc(err.message)}</span> — WASM ile ya da küçük modelle tekrar deneyin.`;
@@ -481,3 +483,4 @@ $('bGo').addEventListener('click', goRead);
 $('bTv').addEventListener('click', tvTest);
 checkEnv();
 resume();
+try { const a = localStorage.getItem('ktv-asama'); if (a) { localStorage.removeItem('ktv-asama'); const el = document.createElement('section'); el.innerHTML = `<b class="bad">Önceki deneme çöktü:</b> ${esc(a)}`; document.body.insertBefore(el, document.body.children[2]); } } catch { }
