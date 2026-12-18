@@ -322,18 +322,26 @@ function alignLines(lines, rec, avg = 0.33) {
 
 // ---------------------------------------------------------------- Whisper dosyaları (Dosyalar'dan)
 const W_REPO = 'onnx-community/whisper-base_timestamped';
-const W_FILES = ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx', 'config.json', 'generation_config.json', 'preprocessor_config.json', 'tokenizer.json', 'tokenizer_config.json'];
-$('wLinks').innerHTML = W_FILES.map(f => `<li><a href="https://huggingface.co/${W_REPO}/resolve/main/${f}?download=true" download>${esc(f.split('/').pop())}</a></li>`).join('');
+const W_SETS = {
+  big: { label: '160 MB · ekran kartı (eski ayar)', device: 'webgpu', dtype: { encoder_model: 'fp16', decoder_model_merged: 'q4' }, onnx: ['onnx/encoder_model_fp16.onnx', 'onnx/decoder_model_merged_q4.onnx'] },
+  small: { label: '77 MB · işlemci (q8)', device: 'wasm', dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, onnx: ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx'] }
+};
+const W_JSON = ['config.json', 'generation_config.json', 'preprocessor_config.json', 'tokenizer.json', 'tokenizer_config.json'];
+const wSet = () => W_SETS[$('wSet').value];
+const wList = () => [...wSet().onnx, ...W_JSON];
+function wLinks() { $('wLinks').innerHTML = wList().map(f => `<li><a href="https://huggingface.co/${W_REPO}/resolve/main/${f}?download=true" download>${esc(f.split('/').pop())}</a></li>`).join(''); }
+$('wSet').innerHTML = Object.entries(W_SETS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
+$('wSet').addEventListener('change', () => { wLinks(); state.wFiles = null; $('wFilesInfo').textContent = 'Seçilmedi.'; });
+wLinks();
 $('wFiles').addEventListener('change', e => {
   const fs = [...e.target.files];
-  const need = W_FILES.map(f => f.split('/').pop());
-  // iOS bazen indirilen dosyanın adına (1) gibi ek koyar: yalnızca bilinen adları al
+  const need = wList().map(f => f.split('/').pop());
   const byName = {}; for (const f of fs) { const n = f.name.replace(/[ -]?\(\d+\)(?=\.[a-z]+$)/, ''); if (need.includes(n)) byName[n] = new File([f], n); }
   const miss = need.filter(n => !byName[n]);
   state.wFiles = Object.values(byName);
   $('wFilesInfo').innerHTML = miss.length
-    ? `<span class="warn">${state.wFiles.length}/7 seçildi.</span> Eksik: ${esc(miss.join(', '))}${miss.every(n => n.endsWith('.json')) ? ' (küçük dosyalar, eksikse internetten gelir)' : ''}`
-    : `<span class="ok">7/7 seçildi</span> · ${(state.wFiles.reduce((t, f) => t + f.size, 0) / 1048576).toFixed(0)} MB · model Dosyalar'dan yüklenecek`;
+    ? `<span class="warn">${state.wFiles.length}/${need.length} seçildi.</span> Eksik: ${esc(miss.join(', '))}${miss.every(n => n.endsWith('.json')) ? ' (küçük dosyalar, eksikse internetten gelir)' : ''}`
+    : `<span class="ok">${need.length}/${need.length} seçildi</span> · ${(state.wFiles.reduce((t, f) => t + f.size, 0) / 1048576).toFixed(0)} MB · model Dosyalar'dan yüklenecek`;
   log('whisper dosyaları:', state.wFiles.map(f => f.name).join(', '));
 });
 
@@ -351,9 +359,9 @@ async function run() {
   const files = state.wFiles || [];
   const model = files.length ? W_REPO : $('model').value;
   let device = $('dev').value;
-  if (device === 'auto') device = files.length ? 'wasm' : (state.env.gpu === 'var' ? 'webgpu' : 'wasm');
+  if (device === 'auto') device = files.length ? wSet().device : (state.env.gpu === 'var' ? 'webgpu' : 'wasm');
   // bellek: en küçük dosyalar (webgpu: 41+69 MB, wasm: 23+54 MB). Eski ayar 41+124 MB idi ve Safari'yi çökertiyordu.
-  const dtype = files.length ? { encoder_model: 'q8', decoder_model_merged: 'q8' } : device === 'webgpu'
+  const dtype = files.length ? (device === wSet().device ? wSet().dtype : { encoder_model: 'q8', decoder_model_merged: 'q8' }) : device === 'webgpu'
     ? (state.env.f16 ? { encoder_model: 'fp16', decoder_model_merged: 'q4f16' } : { encoder_model: 'q8', decoder_model_merged: 'q8' })
     : { encoder_model: 'q8', decoder_model_merged: 'q8' };
   log('model:', model, device, JSON.stringify(dtype));

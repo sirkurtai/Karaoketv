@@ -82,7 +82,8 @@ pre{white-space:pre-wrap;font-size:12px;color:var(--dim);max-height:200px;overfl
 <select id="dev"><option value="auto">Otomatik</option><option value="webgpu">WebGPU</option><option value="wasm">WASM (işlemci)</option></select>
 </div>
 <details id="wFilesBox"><summary>Whisper'ı Dosyalar'dan yükle (internetsiz)</summary>
-<p class="dim">Bu 7 dosyayı bir kez indirin (toplam 77 MB, Dosyalar → İndirilenler'e gider). Sonra her seferinde buradan hepsini birlikte seçin; model internetten inmez.</p>
+<div class="row"><select id="wSet" aria-label="Model boyu"></select></div>
+<p class="dim">Aşağıdaki 7 dosyayı bir kez indirin (Dosyalar → İndirilenler'e gider). Sonra her seferinde buradan hepsini birlikte seçin; model internetten inmez.</p>
 <ol class="dim" id="wLinks"></ol>
 <div class="row"><button class="sec" onclick="document.getElementById('wFiles').click()">Dosyalardan seç…</button>
 <input type="file" id="wFiles" multiple hidden></div>
