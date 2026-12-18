@@ -201,6 +201,35 @@ async function sepRun() {
   $('bSep').disabled = false;
 }
 
+
+// ---------------------------------------------------------------- sayfalar arası aktarım (bellek için)
+function idb() { return new Promise((ok, no) => { const r = indexedDB.open('ktv-deneme', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); }
+async function idbPut(key, val) { const db = await idb(); await new Promise((ok, no) => { const t = db.transaction('k', 'readwrite'); t.objectStore('k').put(val, key); t.oncomplete = ok; t.onerror = () => no(t.error); }); db.close(); }
+async function idbGet(key) { const db = await idb(); const v = await new Promise((ok, no) => { const r = db.transaction('k').objectStore('k').get(key); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); db.close(); return v; }
+
+async function goRead() {
+  $('bGo').disabled = true; $('sepStat').textContent = 'Vokal kaydediliyor, sayfa temizleniyor…';
+  await idbPut('job', { pcm: state.pcm, lines: state.lines, truth: state.truth, lyrTitle: state.lyrTitle, name: state.name, sepInfo: state.sepInfo, log: logEl.textContent });
+  location.hash = 'oku'; location.reload();
+}
+
+async function resume() {
+  if (location.hash !== '#oku') return;
+  const j = await idbGet('job').catch(() => null);
+  history.replaceState(null, '', location.pathname);
+  if (!j) return;
+  Object.assign(state, { pcm: j.pcm, dur: j.pcm.length / R, lines: j.lines, truth: j.truth, lyrTitle: j.lyrTitle, name: j.name + ' (ayrılmış vokal)', sepInfo: j.sepInfo, sepDone: true });
+  logEl.textContent = j.log || '';
+  const b = wav(j.pcm, j.pcm, R); state.url = URL.createObjectURL(b);
+  $('audioInfo').textContent = `${state.name}: ${mmss(state.dur)}`;
+  if (state.lines) $('lyrInfo').textContent = `${state.lyrTitle} · ${state.lines.length} satır`;
+  $('sepStat').textContent = j.sepInfo ? `Ayrıldı: ${(j.sepInfo.ms / 1000).toFixed(1)} sn (${j.sepInfo.used}). Sayfa temizlendi.` : 'Sayfa temizlendi.';
+  ready();
+  $('bSep').disabled = true;
+  $('stat').innerHTML = '<span class="ok">Ayrılmış vokal hazır.</span> Şimdi <b>Kelimeleri oku</b>\'ya basın.';
+  log('--- sayfa temizlendi, okuma için hazır');
+}
+
 // ---------------------------------------------------------------- 3. vokal olan yerler ve pencereler
 function regions(pcm) {
   const F = 800, nf = Math.floor(pcm.length / F), db = new Float32Array(nf);
@@ -448,5 +477,7 @@ $('file').addEventListener('change', e => { const f = e.target.files[0]; if (f) 
 $('bLrc').addEventListener('click', () => loadLrc($('lrcId').value.trim()));
 $('bRun').addEventListener('click', run);
 $('bSep').addEventListener('click', sepRun);
+$('bGo').addEventListener('click', goRead);
 $('bTv').addEventListener('click', tvTest);
 checkEnv();
+resume();
