@@ -212,6 +212,7 @@
     <div class="lyrhead" id="lyrHead">Şarkı çalınca sözler burada görünür</div>
     <div class="row hidden" id="srcRow" style="margin:0 0 6px"></div>
     <div class="info hidden" id="srcNote" style="margin:0 0 8px;color:var(--acc)"></div>
+    <div class="info" style="margin:0 0 8px"><a href="#" onclick="saveSyncRecord();return false" style="color:var(--muted)">📤 Senkron kaydını indir</a> (sözler kayıyorsa bunu Claude'a gönder)</div>
     <div id="lyr"></div>
   </div>
   <div class="card">
@@ -410,6 +411,18 @@ document.addEventListener('touchend', endDrag);
 document.addEventListener('touchcancel', endDrag);
 $('queue').addEventListener('contextmenu', e => e.preventDefault());
 
+async function saveSyncRecord() {
+  try {
+    const r = await fetch('/api/debug/sync?cid=' + encodeURIComponent(CID));
+    const txt = await r.text();
+    const name = 'senkron-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.json';
+    const file = new File([txt], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  } catch (e) { if (e && e.name !== 'AbortError') toast('Kayıt alınamadı', true); }
+}
+
 function renderVideo(s) {
   const v = !!s.videoMode && !!s.current;
   $('videoRow').classList.toggle('hidden', !v);
@@ -514,21 +527,40 @@ const sepText = j => !j ? '' : ({
   enginetest: 'GPU ve işlemci hız testi (sadece bir kez)…',
   search: "YouTube'da karaoke sürümü aranıyor…",
   match: 'Karaoke sürümü orijinalle karşılaştırılıyor…',
-  analyze: 'Vokal ayrıştırılıyor %' + j.progress + (j.speed > 0 ? ' • hız ' + j.speed.toFixed(1) + 'x' : ''),
+  analyze: j.message === 'waiting' ? 'Vokal ayrıştırılıyor %' + j.progress + ' (çalan şarkıya öncelik veriliyor)'
+    : 'Vokal ayrıştırılıyor %' + j.progress + (j.speed > 0 ? ' • hız ' + j.speed.toFixed(1) + 'x' : ''),
   done: 'Hazır',
   error: 'Olmadı: ' + j.message
 }[j.state] || '');
 
 let photoVer = -1, photoFor = null, vocalDragging = false, vocalTimer = null;
-// while the finger is on the slider the page never pulls it back
-['touchstart', 'pointerdown', 'mousedown'].forEach(ev => $('vocal').addEventListener(ev, () => { vocalDragging = true; clearTimeout(vocalTimer); }, { passive: true }));
+// The slider moves only when the round knob itself is grabbed: a finger brushing the bar while
+// scrolling the page must not change the voice level.
+let vocalBlocked = false, vocalLast = null;
+function nearKnob(x) {
+  const el = $('vocal'), r = el.getBoundingClientRect();
+  const knobX = r.left + 19 + (+el.value / 100) * (r.width - 38);
+  return Math.abs(x - knobX) <= 36;
+}
+$('vocal').addEventListener('touchstart', e => {
+  vocalLast = $('vocal').value;
+  vocalBlocked = !nearKnob(e.touches[0].clientX);
+  if (vocalBlocked) { e.preventDefault(); return; }
+  vocalDragging = true; clearTimeout(vocalTimer);
+}, { passive: false });
+['pointerdown', 'mousedown'].forEach(ev => $('vocal').addEventListener(ev, e => {
+  if (e.pointerType === 'touch') return;
+  vocalLast = $('vocal').value; vocalBlocked = false; vocalDragging = true; clearTimeout(vocalTimer);
+}));
 $('vocal').addEventListener('input', () => {
+  if (vocalBlocked) { if (vocalLast !== null) $('vocal').value = vocalLast; return; }
   vocalDragging = true;
   $('vocalV').textContent = $('vocal').value;
   clearTimeout(vocalTimer);
   vocalTimer = setTimeout(() => cmd('vocal', +$('vocal').value), 400);
 });
 $('vocal').addEventListener('change', () => {
+  if (vocalBlocked) { vocalBlocked = false; if (vocalLast !== null) $('vocal').value = vocalLast; return; }
   clearTimeout(vocalTimer);
   cmd('vocal', +$('vocal').value).then(() => setTimeout(() => { vocalDragging = false; }, 800));
 });
@@ -568,11 +600,12 @@ function renderExtras(s) {
   if (!vocalDragging) { $('vocal').value = s.vocal; $('vocalV').textContent = s.vocal; }
   let vi = '';
   if (s.vocalRemove) {
-    const c = s.sep && s.sep.current, n = s.sep && s.sep.next;
-    if (s.instrumental) vi = (c && c.mode === 'youtube') ? '✓ YouTube karaoke sürümü çalıyor' + (c.instTitle ? ' (' + c.instTitle + ')' : '') : '✓ Şarkı vokalsiz çalıyor';
+    const c = s.sep && s.sep.current, n = s.sep && s.sep.next, n2 = s.sep && s.sep.next2;
+    if (s.instrumental) vi = s.vocal >= 100 ? '✓ Vokal tamamen kaldırıldı' : s.vocal <= 0 ? '✓ Ayrıştırılmış sürüm çalıyor, vokal tam açık' : '✓ Ayrıştırılmış sürüm çalıyor, vokal %' + (100 - s.vocal);
     else if (c) vi = 'Bu şarkı: ' + sepText(c);
-    if (n && n.state !== 'done') vi += (vi ? ' • ' : '') + 'Sıradaki: ' + sepText(n);
-    else if (n) vi += (vi ? ' • ' : '') + 'Sıradaki hazır';
+    const qt = (j, name) => !j ? '' : (vi ? ' • ' : '') + name + ': ' + (j.state === 'done' ? 'hazır ✓' : sepText(j));
+    vi += qt(n, '1. sıradaki');
+    vi += qt(n2, '2. sıradaki');
   }
   const ms = s.model || '';
   const mtxt = ms === 'ready' ? 'Yapay zekâ modeli: hazır ✓' :
@@ -647,12 +680,19 @@ async function search(text) {
   }
 }
 
-async function add(i, mode) {
+async function add(i, mode, force) {
   const r = lastResults[i];
   const singer = $('singer').value.trim();
   try { localStorage.setItem('singer', singer); } catch (e) {}
   try {
-    const s = await api('/api/add', { id: r.id, title: r.title, channel: r.channel, duration: r.duration, singer, mode });
+    const s = await api('/api/add', { id: r.id, title: r.title, channel: r.channel, duration: r.duration, singer, mode, force: force ? 1 : 0 });
+    if (s.duplicate !== undefined) {
+      // the same song is already playing or waiting
+      const where = s.duplicate === 0 ? 'şu an çalıyor' : 'zaten sırada (' + s.duplicate + '. sırada)';
+      if (confirm('Bu şarkı ' + where + '.\nYine de eklemek istediğine emin misin?')) return add(i, mode, true);
+      toast('Eklenmedi');
+      return;
+    }
     render(s);
     toast(s.added === 0 ? '▶ Çalınıyor' : (mode === 'now' ? 'Şu an başkasının şarkısı çalıyor — ' : '✓ ') + 'Sıraya alındı, ' + s.added + '. sıradasın');
   } catch (e) { toast('Eklenemedi', true); }
