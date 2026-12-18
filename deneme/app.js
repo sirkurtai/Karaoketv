@@ -1,5 +1,5 @@
-import { phraseOnsets, snapLines, alignLines, norm } from './sync.js?v=20261218234747';
-import { separate, maskRunner, RATE } from './sep.js?v=20261218234747';
+import { phraseOnsets, snapLines, alignLines, norm } from './sync.js?v=20261218235543';
+import { separate, maskRunner, RATE } from './sep.js?v=20261218235543';
 // KaraokeTV kelime okuma denemesi. Whisper telefonda çalışır; sözler sırayla eşleştirilir.
 const $ = id => document.getElementById(id);
 const R = 16000;
@@ -287,7 +287,7 @@ const W_SIZES = {
 
 // ---------------------------------------------------------------- 3. okuma
 let worker = null;
-function newWorker() { worker?.terminate(); worker = new Worker('worker.js?v=20261218234747', { type: 'module' }); return worker; }
+function newWorker() { worker?.terminate(); worker = new Worker('worker.js?v=20261218235543', { type: 'module' }); return worker; }
 const ask = (msg, onProgress) => new Promise((ok, no) => {
   worker.onmessage = e => { const d = e.data; if (d.type === 'dl') onProgress?.(d); else if (d.type === 'note') log(d.text); else if (d.type === 'error') no(new Error(d.message)); else ok(d); };
   worker.onerror = e => no(new Error(e.message || 'işçi açılamadı'));
@@ -408,7 +408,8 @@ $('bCopy').addEventListener('click', async () => {
 
 // ---------------------------------------------------------------- 5. TV testi
 async function tvTest() {
-  const ip = $('tvIp').value.trim().replace(/^https?:\/\//, '').replace(/[:/].*$/, '');
+  // Türkçe tuş takımında nokta yerine virgül çıkar: virgül ve boşluk nokta sayılır
+  const ip = $('tvIp').value.trim().replace(/^https?:\/\//, '').replace(/[:/].*$/, '').replace(/[,\s]+/g, '.');
   const out = $('tvOut');
   if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip)) { out.innerHTML = '<span class="bad">Adres 192.168.1.20 gibi dört sayı olmalı.</span>'; return; }
   try { localStorage.setItem('ktv2-ip', ip); } catch { }
@@ -440,6 +441,7 @@ $('bRun').addEventListener('click', run);
 $('bSep').addEventListener('click', sepRun);
 $('bGo').addEventListener('click', goRead);
 $('bTv').addEventListener('click', tvTest);
+$('tvIp').addEventListener('input', e => { const v = e.target.value.replace(/,/g, '.'); if (v !== e.target.value) e.target.value = v; });
 try { const ip = new URLSearchParams(location.search).get('tv') || localStorage.getItem('ktv2-ip'); if (ip) $('tvIp').value = ip; } catch { }
 checkEnv();
 resume();
