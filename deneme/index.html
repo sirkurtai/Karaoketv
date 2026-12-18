@@ -52,6 +52,24 @@ pre{white-space:pre-wrap;font-size:12px;color:var(--dim);max-height:200px;overfl
 </section>
 
 <section>
+<h2>2b. Vokal ayırma (telefonda)</h2>
+<p class="dim">Şarkının sesi telefonda müzik ve vokal olarak ikiye ayrılır (TV'deki yapay zekânın aynısı). İlk seferde model bir kez iner (39 MB). Ayırmadan sonra kelime okuma yalnızca vokal üzerinde yapılır.</p>
+<div class="row"><button id="bSep" disabled>Vokali ayır</button>
+<select id="sepDev" aria-label="Ayırma cihazı"><option value="webgpu">WebGPU (ekran kartı)</option><option value="wasm">WASM (işlemci)</option></select></div>
+<p id="sepStat" class="dim">Önce ses seçin.</p>
+<div class="bar"><i id="sepPb"></i></div>
+<div id="sepRes" hidden>
+<div class="big">
+<div><b id="sSpeed">–</b><span>ayırma süresi / şarkı</span></div>
+<div><b id="sLoad">–</b><span>model yükleme</span></div>
+<div><b id="sDev">–</b><span>çalıştığı yer</span></div>
+</div>
+<p class="dim">Müzik (vokalsiz):</p><audio id="pAcc" controls style="width:100%"></audio>
+<p class="dim">Vokal:</p><audio id="pVoc" controls style="width:100%"></audio>
+</div>
+</section>
+
+<section>
 <h2>3. Okuma</h2>
 <div class="row">
 <select id="model">

@@ -1,3 +1,4 @@
+import { separate, maskRunner, RATE } from './sep.js';
 // KaraokeTV kelime okuma denemesi. Whisper telefonda çalışır; sözler sırayla eşleştirilir.
 const $ = id => document.getElementById(id);
 const R = 16000;
@@ -6,7 +7,7 @@ function log(...a) { logEl.textContent += a.join(' ') + '\n'; logEl.scrollTop = 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const mmss = s => { if (s == null || isNaN(s)) return '–'; const m = Math.floor(s / 60), x = s - m * 60; return m + ':' + (x < 10 ? '0' : '') + x.toFixed(1); };
 
-const state = { pcm: null, dur: 0, url: null, name: '', lines: null, truth: null, lyrTitle: '', env: {}, result: null };
+const state = { blob: null, pcm: null, dur: 0, url: null, name: '', lines: null, truth: null, lyrTitle: '', env: {}, result: null };
 
 // ---------------------------------------------------------------- 1. telefon
 async function checkEnv() {
@@ -63,7 +64,7 @@ async function setAudio(blob, name) {
   try {
     const t0 = performance.now();
     const { pcm, ch, rate } = await decodeTo16k(await blob.arrayBuffer());
-    state.pcm = pcm; state.dur = pcm.length / R; state.name = name;
+    state.pcm = pcm; state.dur = pcm.length / R; state.name = name; state.blob = blob; state.sepDone = false;
     if (state.url) URL.revokeObjectURL(state.url);
     state.url = URL.createObjectURL(blob);
     $('audioInfo').textContent = `${name}: ${mmss(state.dur)} · ${ch} kanal${ch === 4 ? ' (TV parçası, yalnızca vokal kullanılıyor)' : ''} · ${rate} Hz · ${Math.round(performance.now() - t0)} ms'de açıldı`;
@@ -107,7 +108,94 @@ async function loadSample() {
   await setAudio(a, 'ornek.mp3');
 }
 
-function ready() { $('bRun').disabled = !(state.pcm && state.lines); if (state.pcm && state.lines) $('stat').textContent = 'Hazır.'; }
+function ready() { $('bSep').disabled = !state.blob; if (state.blob && !state.sepDone) $('sepStat').textContent = 'Hazır.'; $('bRun').disabled = !(state.pcm && state.lines); if (state.pcm && state.lines) $('stat').textContent = 'Hazır.'; }
+
+
+// ---------------------------------------------------------------- 2b. vokal ayırma
+let ortMod = null; const sessions = {};
+async function getSession(dev) {
+  if (!ortMod) {
+    ortMod = await import('https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs');
+    ortMod.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+  }
+  if (!sessions.buf) {
+    const r = await fetch('spleeter2_w16.onnx');
+    const total = +r.headers.get('content-length') || 39302953;
+    const rd = r.body.getReader(); const parts = []; let got = 0;
+    for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length;
+      $('sepPb').style.width = (100 * got / total).toFixed(1) + '%'; $('sepStat').textContent = `Model iniyor: ${(got / 1048576).toFixed(0)} / ${(total / 1048576).toFixed(0)} MB`; }
+    const buf = new Uint8Array(got); let o = 0; for (const p of parts) { buf.set(p, o); o += p.length; }
+    sessions.buf = buf;
+  }
+  if (!sessions[dev]) sessions[dev] = await ortMod.InferenceSession.create(sessions.buf, { executionProviders: [dev] });
+  return sessions[dev];
+}
+
+async function decode44(buf) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ac = new AC();
+  const ab = await new Promise((ok, no) => ac.decodeAudioData(buf, ok, no));
+  ac.close?.();
+  const ch = ab.numberOfChannels, n = ab.length;
+  const l = ab.getChannelData(0), r = ch > 1 ? ab.getChannelData(1) : l;
+  if (ab.sampleRate === RATE) return [l.slice(), r.slice()];
+  const oc = new OfflineAudioContext(2, Math.ceil(n * RATE / ab.sampleRate), RATE);
+  const b = oc.createBuffer(2, n, ab.sampleRate); b.copyToChannel(l, 0); b.copyToChannel(r, 1);
+  const src = oc.createBufferSource(); src.buffer = b; src.connect(oc.destination); src.start();
+  const out = await oc.startRendering();
+  return [out.getChannelData(0), out.getChannelData(1)];
+}
+
+function wav(L, Rr, rate) {
+  const n = L.length, b = new ArrayBuffer(44 + n * 4), v = new DataView(b);
+  const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 4, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 4, true);
+  for (let i = 0, o = 44; i < n; i++, o += 4) { v.setInt16(o, Math.max(-1, Math.min(1, L[i])) * 32767, true); v.setInt16(o + 2, Math.max(-1, Math.min(1, Rr[i])) * 32767, true); }
+  return new Blob([b], { type: 'audio/wav' });
+}
+
+async function to16kMono(L, Rr) {
+  const n = L.length, oc = new OfflineAudioContext(1, Math.ceil(n * R / RATE), R);
+  const b = oc.createBuffer(1, n, RATE); const m = new Float32Array(n); for (let i = 0; i < n; i++) m[i] = (L[i] + Rr[i]) / 2; b.copyToChannel(m, 0);
+  const src = oc.createBufferSource(); src.buffer = b; src.connect(oc.destination); src.start();
+  return (await oc.startRendering()).getChannelData(0);
+}
+
+async function sepRun() {
+  $('bSep').disabled = true; $('sepRes').hidden = true;
+  const dev = $('sepDev').value, st = $('sepStat'), pb = $('sepPb');
+  try {
+    const tl = performance.now();
+    st.textContent = 'Model hazırlanıyor…';
+    let sess, used = dev;
+    try { sess = await getSession(dev); }
+    catch (err) { log('ayırma', dev, 'açılamadı:', err.message); used = 'wasm'; sess = await getSession('wasm'); }
+    const loadMs = performance.now() - tl;
+    st.textContent = 'Ses açılıyor…';
+    const [L, Rr] = await decode44(await state.blob.arrayBuffer());
+    const dur = L.length / RATE;
+    const t0 = performance.now();
+    pb.style.width = '0%';
+    const res = await separate(L, Rr, maskRunner(ortMod, sess), p => {
+      pb.style.width = (100 * p).toFixed(1) + '%';
+      st.textContent = `Ayrılıyor: %${Math.round(100 * p)} · geçen ${((performance.now() - t0) / 1000).toFixed(0)} sn`;
+    });
+    const ms = performance.now() - t0;
+    state.pcm = await to16kMono(res.voc[0], res.voc[1]); state.dur = state.pcm.length / R; state.sepDone = true;
+    $('pAcc').src = URL.createObjectURL(wav(res.acc[0], res.acc[1], RATE));
+    const vb = wav(res.voc[0], res.voc[1], RATE); $('pVoc').src = URL.createObjectURL(vb);
+    if (state.url) URL.revokeObjectURL(state.url); state.url = URL.createObjectURL(vb);
+    $('sSpeed').innerHTML = `<span class="${ms / 1000 < dur ? 'ok' : 'bad'}">${mmss(ms / 1000)} / ${mmss(dur)}</span>`;
+    $('sLoad').textContent = (loadMs / 1000).toFixed(1) + ' sn';
+    $('sDev').textContent = used === 'webgpu' ? 'WebGPU' : 'WASM';
+    $('sepRes').hidden = false;
+    st.textContent = `Bitti: ${(ms / 1000).toFixed(1)} sn (şarkının ${(dur / (ms / 1000)).toFixed(1)} katı hızlı). Kelime okuma artık vokal üzerinde.`;
+    state.sepInfo = { used, ms, loadMs, dur };
+    log('ayırma:', used, Math.round(ms), 'ms /', dur.toFixed(1), 's · model', Math.round(loadMs), 'ms');
+  } catch (err) { st.innerHTML = `<span class="bad">Hata: ${esc(err.message || err)}</span>`; log('ayırma HATA', err.message, err.stack || ''); }
+  $('bSep').disabled = false;
+}
 
 // ---------------------------------------------------------------- 3. vokal olan yerler ve pencereler
 function regions(pcm) {
@@ -308,6 +396,7 @@ $('bCopy').addEventListener('click', async () => {
   const txt = [`KaraokeTV kelime okuma denemesi`, `ses: ${state.name} ${mmss(state.dur)} · sözler: ${state.lyrTitle}`,
     `model: ${r.model} ${r.device} ${JSON.stringify(r.dtype)} · yükleme ${Math.round(r.loadMs)} ms`,
     `okuma: ${Math.round(r.wall)} ms (${r.wins} pencere) · kelime ${r.al.matchedWords}/${r.al.totalWords} · ilk vokal ${mmss(r.firstVocal)}`,
+    `ayırma: ${state.sepInfo ? state.sepInfo.used + ' ' + Math.round(state.sepInfo.ms) + ' ms / ' + state.sepInfo.dur.toFixed(1) + ' s, model ' + Math.round(state.sepInfo.loadMs) + ' ms' : 'yapılmadı'}`,
     `gpu: ${state.env.gpu} ${state.env.gpuName || ''} f16=${state.env.f16} · ${state.env.ua}`,
     ...L.map((l, i) => `${i + 1}\t${mmss(l[0] / 1000)}\t${mmss(r.al.starts[i])}\t${r.al.nmatch[i]}/${r.al.nwords[i]}\t${l[1]}`),
     `--- duyulan`, r.words.map(w => `${w[1].toFixed(2)} ${w[0]}`).join(' | '), `--- kayıt`, logEl.textContent].join('\n');
@@ -354,5 +443,6 @@ $('bSample').addEventListener('click', loadSample);
 $('file').addEventListener('change', e => { const f = e.target.files[0]; if (f) setAudio(f, f.name); });
 $('bLrc').addEventListener('click', () => loadLrc($('lrcId').value.trim()));
 $('bRun').addEventListener('click', run);
+$('bSep').addEventListener('click', sepRun);
 $('bTv').addEventListener('click', tvTest);
 checkEnv();
