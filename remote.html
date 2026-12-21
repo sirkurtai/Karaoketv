@@ -228,6 +228,7 @@
     <div class="row hidden" id="srcRow" style="margin:0 0 6px"></div>
     <div class="info hidden" id="srcNote" style="margin:0 0 8px;color:var(--acc)"></div>
     <div class="info" style="margin:0 0 8px"><a href="#" onclick="saveSyncRecord();return false" style="color:var(--muted)">📤 Senkron kaydını indir</a> (sözler kayıyorsa bunu Claude'a gönder)</div>
+    <div class="info" id="secureRow" style="margin:0 0 8px"></div>
     <div id="lyr"></div>
   </div>
   <div class="card">
@@ -818,6 +819,28 @@ $('lq').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDef
 $('sugg').addEventListener('click', e => { const d = e.target.closest('[data-s]'); if (d) search(d.dataset.s); });
 try { $('singer').value = localStorage.getItem('singer') || ''; } catch (e) {}
 poll();
+
+// ---- secure connection test (HTTPS): Safari allows the graphics chip and stored models only there
+(function () {
+  const row = document.getElementById('secureRow'); if (!row) return;
+  function show(net) {
+    if (location.protocol === 'https:') {
+      const gpu = !!navigator.gpu, store = !!(window.caches && window.isSecureContext);
+      row.innerHTML = '🔒 <b>Güvenli bağlantı çalışıyor.</b> Ekran kartı: ' + (gpu ? 'var' : 'yok') +
+        ' • Kalıcı depo: ' + (store ? 'var' : 'yok');
+      return;
+    }
+    if (net && net.url) {
+      row.innerHTML = '🔒 <a href="' + net.url + '" style="color:var(--acc)">Güvenli bağlantıyı dene</a> <span style="color:var(--muted)">(açılmazsa modem engelliyor demektir)</span>';
+    } else if (net && net.state === 'error') {
+      row.textContent = '🔒 Güvenli bağlantı kurulamadı: ' + net.error;
+    } else if (net && net.state === 'download') {
+      row.textContent = '🔒 Güvenli bağlantı hazırlanıyor…';
+    }
+  }
+  function load() { fetch('/api/net', { cache: 'no-store' }).then(r => r.json()).then(show).catch(() => show(null)); }
+  load(); setInterval(load, 15000);
+})();
 </script>
 </body>
 </html>
