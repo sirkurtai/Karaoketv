@@ -20,21 +20,28 @@ async function api(path, opt = {}) {
 // ---------------------------------------------------------------- TV ve kumanda bağlantısı
 const tvIp = location.hostname.endsWith('.local-ip.sh') ? location.hostname.replace('.local-ip.sh', '').replace(/-/g, '.') : location.hostname;
 let tvState = { queue: [], current: null };
+const shown = { now: '', q: '' };
+const PREP_NOTE = $('prepNote').textContent;
 async function pollTv() {
   try {
     tvState = await api('/api/state');
     if (tvState.remotePort) $('remote').href = `http://${tvIp}:${tvState.remotePort}/`;
     const rows = [];
-    if (tvState.current) rows.push(`<div class="item"><img src="${esc(tvState.current.thumb)}" alt=""><div class="t"><b>${esc(tvState.current.title)}</b><span class="now">Şimdi çalıyor${tvState.current.prepared ? ' · telefonda hazırlandı' : ''}</span></div></div>`);
+    const c = tvState.current;
+    const nowHtml = c ? `<div class="item"><img src="${esc(c.thumb)}" alt=""><div class="t"><b>${esc(c.title)}</b><span class="now">Şimdi çalıyor${c.singer ? ' · 🎤 ' + esc(c.singer) : ''}${c.prepared ? ' · telefonda hazırlandı' : ''}</span></div></div>` : 'Şu an çalan şarkı yok.';
+    if (shown.now !== nowHtml) $('now').innerHTML = shown.now = nowHtml;
     tvState.queue.forEach((s, i) => rows.push(`<div class="item"><img src="${esc(s.thumb)}" alt=""><div class="t"><b>${esc(s.title)}</b><span class="dim">${i + 1}. sırada${s.prepared ? ' · hazır' : ''}</span></div></div>`));
-    $('tvq').innerHTML = rows.length ? rows.join('') : 'Sıra boş.';
+    const qHtml = rows.length ? rows.join('') : 'Sıra boş.';
+    if (shown.q !== qHtml) $('tvq').innerHTML = shown.q = qHtml;
     const prep = $('prepNote');
     if (tvState.assetsTotal && tvState.assetsReady < tvState.assetsTotal)
       prep.innerHTML = `<span class="bad">TV box gerekli dosyaları internetten indiriyor (${tvState.assetsReady}/${tvState.assetsTotal}).</span> Bu yalnızca ilk sefer olur; bitene kadar hazırlık yavaş başlayabilir.`;
-    else prep.textContent = 'Seçtiğin şarkı telefonda hazırlanır (vokal ayırma + sözlerin yerleştirilmesi), sonra TV\'deki sıraya girer. Hazırlanırken Safari önde, bu sayfa açık ve ekran açık kalmalı (başka uygulamaya geçince iPhone işi durdurur, geri dönünce sürer).';
-  } catch (e) { $('tvq').textContent = 'TV box\'a ulaşılamadı: ' + e.message; }
+    else prep.textContent = PREP_NOTE;
+  } catch (e) { shown.now = ''; $('now').textContent = 'TV box\'a ulaşılamadı: ' + e.message; }
 }
 pollTv(); setInterval(pollTv, 3000);
+// üstteki "Ara": arama kutusuna gider ve klavyeyi açar
+$('toSearch').addEventListener('click', e => { e.preventDefault(); $('q').focus({ preventScroll: true }); $('ara').scrollIntoView({ behavior: 'smooth', block: 'start' }); });
 
 // ---------------------------------------------------------------- arama
 try { $('singer').value = localStorage.getItem('ktv2-singer') || ''; } catch { }
@@ -249,9 +256,9 @@ async function prepare(job) {
     })
   });
   job.place = add.place;
-  // söz dosyası bu kaydın kendisine aitse (süreler 2 sn içinde aynı) zamanları zaten doğrudur:
-  // cümle başlarına oturtulmuş hali yeterli, Whisper'a gerek yok
-  job.sameRec = lyr.found && lyr.durationS > 0 && s.duration > 0 && Math.abs(lyr.durationS - s.duration) <= 2;
+  // Süre aynı olsa bile söz dosyasının zamanları bu kayda uymayabilir (ör. Sevdan Bir Ateş: süre 325 sn
+  // ikisinde de, ama dosyadaki sözler 34 sn geç başlıyor). Bu yüzden Whisper her şarkıda çalışır.
+  job.sameRec = false;
   const where = add.place === 0 ? 'TV\'de çalıyor' : `TV'de ${add.place}. sırada`;
   if (lyr.found && lyr.lines?.length && !job.sameRec) show(job, `${where} · sözler iyileştirilecek (Whisper) · ${job.sepInfo}`, 0.5, 'ok', 'queued');
   else if (lyr.found) show(job, `Hazır: ${where} · sözler bu kaydın kendi zamanlarıyla · ${job.sepInfo} · ${Math.round((performance.now() - t0) / 1000)} sn`, 1, 'ok');
