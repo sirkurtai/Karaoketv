@@ -332,7 +332,7 @@ export function crossCheck(lines, words, regs, onsets) {
     const mw = pw.filter(w => w.length >= 3);
     const cnt = {}; mw.forEach(w => cnt[w] = (cnt[w] || 0) + 1);
     const distinct = Object.keys(cnt).length, top = mw.length ? Math.max(...Object.values(cnt)) : 0;
-    if (distinct < 2 || (mw.length >= 4 && top / mw.length > 0.5)) return false;
+    if (distinct < 3 || (mw.length >= 4 && top / mw.length > 0.5)) return false;
     return inVocal(p.t0, Math.max(p.t1, p.t0 + 0.3)) >= 0.5;
   };
   const tryAt = (pw, s, S = sim) => {
@@ -340,8 +340,13 @@ export function crossCheck(lines, words, regs, onsets) {
     const toks = []; for (let li = s; li <= e; li++) L[li].forEach((w, k) => toks.push({ w, li, k }));
     const r = matchSeq(pw, toks, S); r.toks = toks; r.s = s; return r;
   };
+  // Şarkının girişinde (müzik kısmı) Whisper sık sık uydurur; uydurduğu birkaç kelime söz dosyasındaki bir
+  // satıra benzeyince satır vokal girmeden ekrana çıkar (ör. "Eritse şu ruhumu" 0:10'da, "Allah Allah mu'm?").
+  // Bu yüzden önce sözlerin gerçekten başladığı yer (çapa) bulunur: en az 3 kelimesi örtüşen bir cümle ve
+  // ardından sözlerde ileri giden bir cümle daha. Çapadan önce duyulanlar sözden sayılmaz.
+  const pass = (fromT, toT) => {
   const entries = [];       // { t, li } (dosyadan) ya da { t, text } (Whisper)
-  let ptr = 0, matched = 0, clearN = 0, lastT = -1; const dbg = [];
+  let ptr = 0, matched = 0, clearN = 0, lastT = -1; const dbg = [], marks = [];
   const place = (p, r) => {
     const byLine = new Map();
     for (const [pi, j] of r.pairs) { const tk = r.toks[j]; if (!byLine.has(tk.li)) byLine.set(tk.li, { pi, k: tk.k }); }
@@ -359,8 +364,9 @@ export function crossCheck(lines, words, regs, onsets) {
     return last;
   };
   for (const p of ph) {
+    if (p.t0 < fromT - 0.2) { dbg.push(`${p.t0.toFixed(1)} giriş "${p.w.map(x => x[0]).join(' ')}"`); continue; }
     const pw = p.w.map(x => norm(x[0]));
-    const isClear = clear(p);
+    const isClear = clear(p) && p.t0 <= toT;
     // 2. sırada beklenen satır + sonraki 4 satır
     let r = ptr < nL ? tryAt(pw, ptr, simLoose) : null;
     if (!(r && r.got > 0 && enough(r.got, pw.length))) {
@@ -377,10 +383,17 @@ export function crossCheck(lines, words, regs, onsets) {
         r = best;
       }
     }
+    if (r) {
+      const lis = r.pairs.map(([, j]) => r.toks[j].li);
+      marks.push({ t0: p.t0, first: Math.min(...lis), last: Math.max(...lis), strong: r.got >= 3 && r.got / pw.length >= 0.8 });
+    }
     if (r) { matched++; if (isClear || pw.length >= 2) clearN++; const last = place(p, r); dbg.push(`${p.t0.toFixed(1)} ✓ s=${r.s} ${r.got}/${pw.length} "${p.w.map(x => x[0]).join(' ')}" → ${r.pairs.map(([pi, j]) => p.w[pi][0] + '>' + r.toks[j].li).join(' ')}`); if (last >= 0) ptr = last + 1; continue; }
     dbg.push(`${p.t0.toFixed(1)} ${isClear ? 'W' : '×'} "${p.w.map(x => x[0]).join(' ')}"`);
     if (!isClear) continue;
     clearN++;
+    // Sözlerde olmayan hiçbir şey ekrana yazılmaz (kullanıcının kuralı): duyulan ama sözlerde bulunmayan
+    // cümle yalnızca sayılır. (Aşağıdaki eski kod bu yüzden çalışmaz.)
+    if (true) continue;
     // 4. dosyada yok ama net duyuldu: Whisper'ın metni (uzun cümle ≤7 kelimelik satırlara bölünür)
     const chunks = []; let c = [];
     p.w.forEach((x, i) => { if (c.length >= 7 || (c.length >= 3 && x[1] - p.w[i - 1][2] > 0.45)) { chunks.push(c); c = []; } c.push(x); });
@@ -391,17 +404,28 @@ export function crossCheck(lines, words, regs, onsets) {
       entries.push({ t, text: text.charAt(0).toLocaleUpperCase('tr') + text.slice(1) }); lastT = t;
     }
   }
+  return { entries, matched, clearN, dbg, marks };
+  };
+  // çapa: güçlü bir eşleşme, ya kendisi iki satırı kapsar ya da 30 sn içinde sözlerde ileri giden bir eşleşme izler
+  const first = pass(-1, 1e9);
+  let anchorT = -1, lastStrong = 1e9;
+  for (let i = 0; i < first.marks.length; i++) {
+    const m = first.marks[i];
+    if (!m.strong) continue;
+    const next = first.marks.slice(i + 1).find(x => x.t0 - m.t0 < 30 && x.first > m.last);
+    if (m.last > m.first || next) { anchorT = m.t0; break; }
+  }
+  const strongs = first.marks.filter(m => m.strong);
+  if (strongs.length) lastStrong = strongs[strongs.length - 1].t0 + 15;
+  const { entries, matched, clearN, dbg } = anchorT > 0 ? pass(anchorT, lastStrong) : first;
+  dbg.unshift(`çapa ${anchorT.toFixed(1)} sn`);
+
   const stats = { phrases: ph.length, clear: clearN, matched, fileLines: 0, whisperLines: 0, between: 0, whisperOnly: false };
   // 6. dosya bu kayda ait değil
   if (clearN >= 4 && matched / clearN < 0.8) {
+    // söz dosyası bu kayda pek uymuyor: yine de yalnızca sözdeki satırlar kullanılır; hangilerinin
+    // gerçekten söylendiğine 2. ve 3. aşamada Whisper (sözler verilerek) karar verir
     stats.whisperOnly = true;
-    const out = [];
-    for (const p of ph) if (clear(p)) {
-      const text = p.w.map(x => x[0]).join(' ');
-      out.push([Math.round(p.t0 * 1000), text.charAt(0).toLocaleUpperCase('tr') + text.slice(1), 'w']);
-    }
-    stats.whisperLines = out.length;
-    return { lines: out, stats, dbg };
   }
   // 5. duyulmayan satırlar: komşularının arasına, cümle başlarına
   const fileE = entries.filter(e => e.li != null).sort((a, b) => a.t - b.t);

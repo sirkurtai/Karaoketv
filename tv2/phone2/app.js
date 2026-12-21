@@ -73,6 +73,17 @@ function show(job, text, p = null, cls = 'dim', stage = null) {
   // çalışan işte geçen süre görünür: sayfanın donmadığı anlaşılır
   st.textContent = (job.state === 'run' || job.state === 'refine') && cls === 'dim' && job.t0 ? `${text} · ${mmss((performance.now() - job.t0) / 1000)}` + (job.away ? ' · ' + job.away : '') + (wakeFail ? ' · ' + wakeFail : '') : text;
   if (stage && job.stage !== stage) { job.stage = stage; saveJobs(); }
+  if (cls === 'ok' && job.debug && !job.el.querySelector('.dl')) {
+    const a = document.createElement('a'); a.href = '#'; a.className = 'dl'; a.textContent = '📤 Söz kaydını indir';
+    a.style.cssText = 'display:inline-block;margin-top:6px;font-size:13px;color:var(--acc2)';
+    a.onclick = e => {
+      e.preventDefault();
+      const url = URL.createObjectURL(new Blob([JSON.stringify(job.debug)], { type: 'application/json' }));
+      const d = document.createElement('a'); d.href = url; d.download = `soz-kaydi-${job.song.id}.json`; document.body.appendChild(d); d.click(); d.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    };
+    st.after(a);
+  }
   if (p != null) job.el.querySelector('.jbar i').style.width = Math.round(100 * Math.min(1, Math.max(0, p))) + '%';
 }
 
@@ -233,8 +244,10 @@ async function prepare(job) {
   let res = null;
   if (job.firstWhisper) {
     res = await whisperLines(job, 'Şarkı hemen çalacak: sözler önce vokalle karşılaştırılıyor');
-    if (res) lines = res.lines;
   }
+  // Söz dosyasının kendi zamanları bu kayda uymayabilir: TV'ye yalnızca sesle eşleştirilmiş satırlar gider.
+  // Sırada bekleyen şarkının satırları eşleştirme bitince gider (çalarken gelirse de hemen ekrana çıkar).
+  lines = res ? res.lines : [];
   const add = await api('/api/prepared/add', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -253,7 +266,7 @@ async function prepare(job) {
     return;
   }
   const where = add.place === 0 ? 'TV\'de çalıyor' : `TV'de ${add.place}. sırada`;
-  if (lyr.found && lyr.lines?.length && !job.sameRec) show(job, `${where} · sözler iyileştirilecek (Whisper) · ${job.sepInfo}`, 0.5, 'ok', 'queued');
+  if (lyr.found && lyr.lines?.length && !job.sameRec) show(job, `${where} · sözler sesle eşleştirilecek · ${job.sepInfo}`, 0.5, 'ok', 'queued');
   else if (lyr.found) show(job, `Hazır: ${where} · sözler bu kaydın kendi zamanlarıyla · ${job.sepInfo} · ${Math.round((performance.now() - t0) / 1000)} sn`, 1, 'ok');
   else show(job, `Hazır: ${where} · söz bulunamadı (yalnızca müzik) · ${job.sepInfo}`, 1, 'ok');
   job.totalA = Math.round((performance.now() - t0) / 1000);
@@ -298,16 +311,28 @@ async function whisperLines(job, title = 'Sözler vokalle karşılaştırılıyo
     words.push(...cleanWords(res.words.filter(w => w[0]), res.text));
     done += b - a;
   }
-  asrReset();   // okuyucu kapanır: bellek boşalır
+  // 1. aşama: Whisper'ın duyduklarıyla satırların kaba yeri ve şarkının yapısı (nakarat tekrarları)
   const onsets = job.onsets || phraseOnsets(db).onsets;
   const cc = crossCheck(lyr.lines, words, regs, onsets);
-  window.__ktv2 = { words, cc };
-  const st = cc.stats;
-  const info = st.whisperOnly
-    ? `söz dosyası bu kayda uymuyor: Whisper'ın duyduğu ${st.whisperLines} satır kullanıldı`
-    : `${st.fileLines} satır duyulduğu saniyede` + (st.between ? ` · ${st.between} satır araya` : '') + (st.whisperLines ? ` · ${st.whisperLines} satır Whisper'dan (sözlerde yok)` : '') +
-      ` · ilk satır ${mmss(cc.lines[0] ? cc.lines[0][0] / 1000 : 0)} · sözler ${Math.round((performance.now() - ta) / 1000)} sn`;
-  return { lines: cc.lines, info };
+  const entries = cc.lines.filter(l => l[2] !== 'w').map(l => ({ t: l[0] / 1000, text: l[1] }));
+  // 2. ve 3. aşama: sözler Whisper'a verilir; her satırın saniyesini o bulur, sesle uymayan satır atılır,
+  // satırı olmayan şarkı bölümlerinde sözlerden hangisinin söylendiğini o söyler
+  show(job, `${title}: satırlar sesle eşleştiriliyor`, 0.97, 'dim', 'asr-align');
+  let al;
+  try {
+    al = await asrAsk({ type: 'align', voc: voc.slice(), fileLines: lyr.lines.map(l => l[1]), entries, onsets, db: Array.from(db) },
+      d => { if (d.total) show(job, `${title}: satırlar sesle eşleştiriliyor (${d.align}/${d.total})`, 0.97 + 0.03 * d.align / d.total); });
+  } catch (err) { asrReset(); throw new Error('sözleri sesle eşleştirme: ' + err.message); }
+  asrReset();   // okuyucu kapanır: bellek boşalır
+  const lines = al.lines.map(l => [l[0], l[1], l[2]]);
+  window.__ktv2 = { words, cc, al };
+  // söz kaydı: Whisper'ın duydukları, her cümlede verilen karar ve sesle eşleştirme (sorun olursa bu dosya gönderilir)
+  job.debug = { v: 2, at: new Date().toISOString(), song: job.song, file: { artist: lyr.artist, track: lyr.track, lines: lyr.lines }, words, dbg: cc.dbg, stats: cc.stats, stage1: cc.lines, align: al.logs, lines: al.lines };
+  const nH = al.lines.filter(l => l[2] === 'hiz').length, nE = al.lines.filter(l => l[2] === 'ek').length, nX = entries.length - nH;
+  const info = !lines.length ? 'sözler bu kayıtta bulunamadı (söz dosyası başka bir şarkıya ait olabilir)'
+    : `${lines.length} satır sesle eşleşti` + (nE ? ` (${nE} tekrar satırı eklendi)` : '') + (nX > 0 ? ` · ${nX} satır sesle uymadığı için atıldı` : '') +
+      ` · ilk satır ${mmss(lines[0][0] / 1000)} · sözler ${Math.round((performance.now() - ta) / 1000)} sn`;
+  return { lines, info };
 }
 
 async function refine(job) {
