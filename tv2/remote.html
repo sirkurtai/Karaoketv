@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="tr" data-api="5">
+<html lang="tr" data-api="6">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -66,6 +66,14 @@
   .tabs button.on { background:var(--card2); color:var(--acc2); box-shadow:inset 0 0 0 1px rgba(24,224,255,.35); }
   .badge { background:var(--acc); color:#1a1000; border-radius:10px; padding:1px 7px; font-size:12px; margin-left:4px; }
   .hidden { display:none !important; }
+  /* telefonda hazırlananlar */
+  #prepCard .item img { width:88px; height:50px; }
+  #jobs .s.dim { color:var(--muted); } #jobs .s.ok { color:var(--ok); white-space:normal; } #jobs .s.bad { color:#ff6b6b; white-space:normal; }
+  #jobs .s { white-space:normal; }
+  #jobs .info { text-align:left; margin-top:0; font-size:14px; color:var(--text); min-height:0; }
+  .jbar { height:6px; background:#030a1f; border-radius:4px; overflow:hidden; margin-top:6px; }
+  .jbar i { display:block; height:100%; width:0; background:linear-gradient(90deg,var(--acc2),var(--acc)); transition:width .3s; }
+  .bad { color:#ff6b6b; }
   .upd { background:#123b27; border:1px solid var(--ok); }
   .upd .t { font-weight:700; }
   .slider { display:flex; align-items:center; gap:10px; margin-top:12px; font-size:14px; color:var(--muted); }
@@ -187,6 +195,13 @@
   <div class="row"><button id="videoBtn" onclick="cmd('video', state && state.videoMode ? 0 : 1)">🎬 Videoyu göster</button></div>
   </div>
   <div class="info" id="vocInfo"></div>
+</div>
+
+<div class="card hidden" id="prepCard">
+  <div class="sec"><span>📱 Telefonda hazırlananlar</span></div>
+  <div class="info" id="prepNote" style="text-align:left;margin:0 0 6px"></div>
+  <div class="info" id="models" style="text-align:left;margin:0 0 6px"></div>
+  <div id="jobs"></div>
 </div>
 
 <div id="pageSearch">
@@ -323,7 +338,24 @@ async function releaseAdmin() {
   if (confirm('Yöneticiliği bırakmak istiyor musun? Başka biri devralabilir.') && await cmd('admin', 0)) toast('Yöneticiliği bıraktın');
 }
 
+// güvenli sayfadaki hazırlık modülü (app.js) kumandanın durumunu ve mesajlarını buradan kullanır
+window.ktv = { state: () => state, toast: (m, e) => toast(m, e), refresh: () => api('/api/state').then(render).catch(() => {}) };
+
+// Düz (http) kumanda açıldıysa ve TV'nin güvenli sayfası çalışıyorsa oraya geçilir: telefonda hazırlama yalnızca orada var.
+// Adrese ?http=1 eklenirse geçilmez (yedek).
+let secureTried = false;
+async function goSecure(url) {
+  if (secureTried || !url || location.protocol !== 'http:' || /[?&]http=1/.test(location.search)) return;
+  secureTried = true;
+  try {
+    const c = new AbortController(); const t = setTimeout(() => c.abort(), 4000);
+    const r = await fetch(url + '/api/ping', { cache: 'no-store', signal: c.signal }); clearTimeout(t);
+    if (r.ok) location.replace(url + '/');
+  } catch (e) {}
+}
+
 function render(s) {
+  if (s && s.secureUrl) goSecure(s.secureUrl);
   state = s;
   $('dot').classList.add('on');
   const me = s.me || { admin: false, canControl: true };
@@ -736,7 +768,13 @@ async function ladd(i, mode, force, dup) {
   toast('YouTube\'da aynı kayıt aranıyor…');
   try {
     const s = await api('/api/ladd', { lid: r.id, artist: r.artist, track: r.track, duration: r.duration, singer, mode,
-      force: force ? 1 : 0, dup: dup ? 1 : 0 });
+      force: force ? 1 : 0, dup: dup ? 1 : 0, dry: window.ktvPrep ? 1 : 0 });
+    // güvenli sayfa: bulunan kayıt seçilen sözlerle telefonda hazırlanır
+    if (window.ktvPrep && s.video) {
+      const v = s.video;
+      window.ktvPrep({ id: v.id, title: v.title, channel: v.channel, duration: v.duration, thumb: v.thumb, singer, lid: r.id }, mode);
+      return;
+    }
     if (s.novideo) { toast('Bu şarkı YouTube\'da bulunamadı', true); return; }
     if (s.closest) {
       const d = Math.round(s.closest.diff);
@@ -788,6 +826,8 @@ async function add(i, mode, force) {
   const r = lastResults[i];
   const singer = $('singer').value.trim();
   try { localStorage.setItem('singer', singer); } catch (e) {}
+  // güvenli sayfada şarkı telefonda hazırlanır (vokal ayırma + sözler), sonra TV sırasına girer
+  if (window.ktvPrep) { window.ktvPrep({ id: r.id, title: r.title, channel: r.channel, duration: r.duration, thumb: r.thumb, singer }, mode); return; }
   try {
     const s = await api('/api/add', { id: r.id, title: r.title, channel: r.channel, duration: r.duration, singer, mode, force: force ? 1 : 0 });
     if (s.duplicate !== undefined) {
@@ -827,6 +867,13 @@ $('lq').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDef
 $('sugg').addEventListener('click', e => { const d = e.target.closest('[data-s]'); if (d) search(d.dataset.s); });
 try { $('singer').value = localStorage.getItem('singer') || ''; } catch (e) {}
 poll();
+</script>
+<script type="module">
+// telefonda hazırlama (vokal ayırma, Whisper) yalnızca güvenli (https) sayfada çalışır
+if (location.protocol === 'https:') {
+  try { await import('/app/app.js'); }
+  catch (e) { const n = document.getElementById('prepNote'); document.getElementById('prepCard').classList.remove('hidden'); n.innerHTML = '<span class="bad">Telefonda hazırlama açılamadı: ' + String(e.message || e).replace(/</g, '&lt;') + '</span>'; }
+}
 </script>
 </body>
 </html>

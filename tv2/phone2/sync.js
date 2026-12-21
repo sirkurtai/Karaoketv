@@ -243,3 +243,219 @@ export function fillRepeats(lines, starts, words, onsets) {
   }
   return out.concat(extra).sort((x, y) => x[0] - y[0]);
 }
+
+// ======================================================================================
+// Çapraz kontrol (OKBA kuralları): zamanı Whisper belirler, yazıyı söz dosyası verir.
+//  1. Whisper'ın duyduğu kelimeler cümlelere ayrılır (araya 0.9 sn'den uzun boşluk girince).
+//  2. Her cümle, söz dosyasında sırada beklenen satır ve sonraki 4 satırla karşılaştırılır.
+//     Duyulanların %80'i örtüşürse (3 ya da daha az kelimede 2 kelime) o satırlar dosyadaki
+//     yazısıyla, duyulduğu saniyeye konur. Benzer kelime aynı sayılır, ayrık yazılan birleştirilir.
+//  3. Örtüşmezse duyulanlar söz dosyasının başka yerinde aranır (tekrar söylenen nakarat gibi);
+//     bulunursa o satırlar konur ve sözler oradan devam eder.
+//  4. Hiçbir yerde yoksa ve net duyulduysa (vokalde ses var, uydurma ya da tek hece tekrarı değil)
+//     Whisper'ın duyduğu metin kendi saniyesinde satır olur.
+//  5. Hiç duyulmayan satırlar, duyulan komşularının arasına şarkıcının cümle başlarına konur.
+//  6. Bütün şarkıda net cümlelerin %80'inden azı söz dosyasıyla örtüşürse dosya bu kayda ait
+//     değildir: yalnızca Whisper'ın duyduğu metin kullanılır.
+// ======================================================================================
+const HALLU2 = /altyaz|betimle|abone ol|izledi[ğg]iniz i[çc]in|te[şs]ekk[üu]r(ler| ederim)|m\.k\.|www\.|\.com|video(nu|yu|mu|nuz|ya)/i;
+
+/** Whisper kelimeleri → cümleler: [{ w: [[kelime, bas, bit]...], t0, t1 }] */
+export function phrasesOf(words, gap = 0.9) {
+  const out = []; let cur = null;
+  for (const x of words) {
+    if (!norm(x[0])) continue;
+    if (cur && x[1] - cur.t1 > gap) { out.push(cur); cur = null; }
+    if (!cur) cur = { w: [], t0: x[1], t1: x[2] };
+    cur.w.push(x); cur.t1 = Math.max(cur.t1, x[2]);
+  }
+  if (cur) out.push(cur);
+  // dolgu heceler ("o, o, o", "ah", "na na") sözden sayılmaz
+  const FILL = new Set(['o', 'a', 'ah', 'oh', 'ey', 'hey', 'la', 'na', 'ya', 'aa', 'oo', 'hu', 'he']);
+  for (const p of out) {
+    const cnt = {}; p.w.forEach(x => { const n = norm(x[0]); cnt[n] = (cnt[n] || 0) + 1; });
+    const keep = p.w.filter(x => { const n = norm(x[0]); return !(n.length <= 2 && (FILL.has(n) || cnt[n] >= 3)); });
+    if (keep.length && keep.length < p.w.length) { p.w = keep; p.t0 = keep[0][1]; p.t1 = Math.max(...keep.map(x => x[2])); }
+  }
+  return out;
+}
+
+/** Cümlenin kelimeleri (pw) ile satır kelimeleri (toks: [{w, li, k}]) sırayla eşleştirilir. */
+// Whisper'ın Türkçede sık karıştırdığı sert/yumuşak ünsüzler (coştu → "cocdu", oldu → "oğlu") eş sayılır
+const soft = w => w.replace(/d/g, 't').replace(/b/g, 'p').replace(/g/g, 'k');
+function simLoose(a, b) { const r = sim(a, b); if (r) return r; if (a.length < 4 || b.length < 4) return 0; const q = ratio(soft(a), soft(b)); return q >= 0.72 ? q : 0; }
+function matchSeq(pw, toks, S = sim) {
+  // Yerel hizalama: satırların başındaki/sonundaki atlanan kelimeler bedava, iki eşleşme arasında
+  // atlanan her dosya kelimesi 0.12 puan götürür (cümle uzak bir satıra "kaçamasın").
+  const n = pw.length, m = toks.length, GAP = 0.12;
+  const D = Array.from({ length: n + 1 }, () => new Float32Array(m + 1));
+  const C = Array.from({ length: n + 1 }, () => new Int16Array(m + 1));
+  const B = Array.from({ length: n + 1 }, () => new Uint8Array(m + 1));
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= m; j++) {
+    if (!i) { B[i][j] = j ? 9 : 0; continue; }                                   // baştaki dosya kelimeleri bedava
+    let v = D[i - 1][j], c = C[i - 1][j], b = 1;                                 // duyulan kelime dosyada yok
+    const up = (nv, nc, nb) => { if (nv > v + 1e-6 || (Math.abs(nv - v) < 1e-6 && nc > c)) { v = nv; c = nc; b = nb; } };
+    if (j > 0) up(D[i][j - 1] - (C[i][j - 1] > 0 ? GAP : 0), C[i][j - 1], 2);    // dosyadaki kelime duyulmadı
+    if (j > 0 && S(pw[i - 1], toks[j - 1].w)) up(D[i - 1][j - 1] + 1, C[i - 1][j - 1] + 1, 3);
+    if (i > 1 && j > 0 && sim(pw[i - 2] + pw[i - 1], toks[j - 1].w)) up(D[i - 2][j - 1] + 2, C[i - 2][j - 1] + 2, 4); // "ben de" = "bende"
+    if (j > 1 && toks[j - 2].li === toks[j - 1].li && sim(pw[i - 1], toks[j - 2].w + toks[j - 1].w)) up(D[i - 1][j - 2] + 1, C[i - 1][j - 2] + 1, 5);
+    D[i][j] = v; C[i][j] = c; B[i][j] = b;
+  }
+  let j = 0; for (let k = 1; k <= m; k++) if (D[n][k] > D[n][j] + 1e-6) j = k;    // sondaki dosya kelimeleri bedava
+  const got = C[n][j], pairs = []; let i = n;
+  while (i > 0) {
+    const b = B[i][j];
+    if (b === 1) i--; else if (b === 2) j--;
+    else if (b === 3) { pairs.push([i - 1, j - 1]); i--; j--; }
+    else if (b === 4) { pairs.push([i - 1, j - 1]); pairs.push([i - 2, j - 1]); i -= 2; j--; }
+    else if (b === 5) { pairs.push([i - 1, j - 2]); i--; j -= 2; }
+    else break;
+  }
+  pairs.reverse();
+  return { got, pairs, score: D[n][j] };
+}
+const enough = (got, n) => n <= 3 ? got >= Math.min(2, n) : got / n >= 0.8;
+
+/**
+ * lines: söz dosyası [[ms, metin]], words: Whisper [[kelime, bas, bit]] (temizlenmiş),
+ * regs: vokal olan aralıklar [[bas, bit]] (sn), onsets: şarkıcının cümle başları (sn).
+ * Dönüş: { lines: [[ms, metin, kaynak]], stats } — kaynak: 'f' söz dosyası, 'w' Whisper, 'a' araya konan.
+ */
+export function crossCheck(lines, words, regs, onsets) {
+  const L = lines.map(l => wordsOf(l[1]));
+  const nL = L.length;
+  const ph = phrasesOf(words);
+  const inVocal = (a, b) => { let t = 0; for (const [s, e] of regs) t += Math.max(0, Math.min(b, e) - Math.max(a, s)); return b > a ? t / (b - a) : 0; };
+  const clear = p => {
+    const pw = p.w.map(x => norm(x[0])), text = p.w.map(x => x[0]).join(' ');
+    if (pw.length < 2 || HALLU2.test(text)) return false;
+    const mw = pw.filter(w => w.length >= 3);
+    const cnt = {}; mw.forEach(w => cnt[w] = (cnt[w] || 0) + 1);
+    const distinct = Object.keys(cnt).length, top = mw.length ? Math.max(...Object.values(cnt)) : 0;
+    if (distinct < 2 || (mw.length >= 4 && top / mw.length > 0.5)) return false;
+    return inVocal(p.t0, Math.max(p.t1, p.t0 + 0.3)) >= 0.5;
+  };
+  const tryAt = (pw, s, S = sim) => {
+    const e = Math.min(nL - 1, s + 4 + Math.floor(pw.length / 3));
+    const toks = []; for (let li = s; li <= e; li++) L[li].forEach((w, k) => toks.push({ w, li, k }));
+    const r = matchSeq(pw, toks, S); r.toks = toks; r.s = s; return r;
+  };
+  const entries = [];       // { t, li } (dosyadan) ya da { t, text } (Whisper)
+  let ptr = 0, matched = 0, clearN = 0, lastT = -1; const dbg = [];
+  const place = (p, r) => {
+    const byLine = new Map();
+    for (const [pi, j] of r.pairs) { const tk = r.toks[j]; if (!byLine.has(tk.li)) byLine.set(tk.li, { pi, k: tk.k }); }
+    let last = -1;
+    for (const [li, { pi, k }] of [...byLine.entries()].sort((a, b) => a[0] - b[0])) {
+      let t = p.w[pi][1];
+      if (k > 0) {   // satırın ilk kelimeleri duyulmadı: önündeki duyulmuş ama eşleşmemiş kelimeden ya da tahminle başlat
+        const prev = p.w[pi - 1];
+        const usedPrev = prev && !r.pairs.some(x => x[0] === pi - 1);
+        t = usedPrev ? prev[1] : Math.max(p.t0, t - 0.35 * k);
+      }
+      t = Math.max(t, lastT + 0.3);
+      entries.push({ t, li }); lastT = t; last = li;
+    }
+    return last;
+  };
+  for (const p of ph) {
+    const pw = p.w.map(x => norm(x[0]));
+    const isClear = clear(p);
+    // 2. sırada beklenen satır + sonraki 4 satır
+    let r = ptr < nL ? tryAt(pw, ptr, simLoose) : null;
+    if (!(r && r.got > 0 && enough(r.got, pw.length))) {
+      // 3. başka yerde (tekrar söylenen bölüm): ileride en yakın, yoksa geride en yakın
+      r = null;
+      if (pw.length >= 3) {
+        let best = null;
+        for (let s = 0; s < nL; s++) {
+          const x = tryAt(pw, s, simLoose);
+          if (!enough(x.got, pw.length)) continue;
+          const dist = s >= ptr ? s - ptr : 1000 + (ptr - s);
+          if (!best || x.score > best.score + 1e-6 || (Math.abs(x.score - best.score) < 1e-6 && dist < best.dist)) { best = x; best.dist = dist; }
+        }
+        r = best;
+      }
+    }
+    if (r) { matched++; if (isClear || pw.length >= 2) clearN++; const last = place(p, r); dbg.push(`${p.t0.toFixed(1)} ✓ s=${r.s} ${r.got}/${pw.length} "${p.w.map(x => x[0]).join(' ')}" → ${r.pairs.map(([pi, j]) => p.w[pi][0] + '>' + r.toks[j].li).join(' ')}`); if (last >= 0) ptr = last + 1; continue; }
+    dbg.push(`${p.t0.toFixed(1)} ${isClear ? 'W' : '×'} "${p.w.map(x => x[0]).join(' ')}"`);
+    if (!isClear) continue;
+    clearN++;
+    // 4. dosyada yok ama net duyuldu: Whisper'ın metni (uzun cümle ≤7 kelimelik satırlara bölünür)
+    const chunks = []; let c = [];
+    p.w.forEach((x, i) => { if (c.length >= 7 || (c.length >= 3 && x[1] - p.w[i - 1][2] > 0.45)) { chunks.push(c); c = []; } c.push(x); });
+    if (c.length) chunks.push(c);
+    for (const ch of chunks) {
+      const text = ch.map(x => x[0]).join(' ').replace(/^[\s,.;!?]+|[\s,;]+$/g, '');
+      const t = Math.max(ch[0][1], lastT + 0.3);
+      entries.push({ t, text: text.charAt(0).toLocaleUpperCase('tr') + text.slice(1) }); lastT = t;
+    }
+  }
+  const stats = { phrases: ph.length, clear: clearN, matched, fileLines: 0, whisperLines: 0, between: 0, whisperOnly: false };
+  // 6. dosya bu kayda ait değil
+  if (clearN >= 4 && matched / clearN < 0.8) {
+    stats.whisperOnly = true;
+    const out = [];
+    for (const p of ph) if (clear(p)) {
+      const text = p.w.map(x => x[0]).join(' ');
+      out.push([Math.round(p.t0 * 1000), text.charAt(0).toLocaleUpperCase('tr') + text.slice(1), 'w']);
+    }
+    stats.whisperLines = out.length;
+    return { lines: out, stats, dbg };
+  }
+  // 5. duyulmayan satırlar: komşularının arasına, cümle başlarına
+  const fileE = entries.filter(e => e.li != null).sort((a, b) => a.t - b.t);
+  const gaps = []; for (let i = 1; i < fileE.length; i++) if (fileE[i].li === fileE[i - 1].li + 1) gaps.push(fileE[i].t - fileE[i - 1].t);
+  gaps.sort((a, b) => a - b);
+  const step = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 4;
+  const snap = (target, lo, hi, tol = 1.5) => {
+    let best = null; for (const o of onsets) if (o > lo && o < hi && Math.abs(o - target) < tol && (best == null || Math.abs(o - target) < Math.abs(best - target))) best = o;
+    return best ?? target;
+  };
+  const extra = [];
+  for (let i = 1; i < fileE.length; i++) {
+    const a = fileE[i - 1], b = fileE[i], miss = b.li - a.li - 1;
+    if (miss < 1 || miss > 6 || b.t - a.t < (miss + 1) * 1.2 || b.t - a.t > (miss + 1) * step * 2) continue;
+    for (let k = 1; k <= miss; k++) {
+      const target = a.t + (b.t - a.t) * k / (miss + 1);
+      extra.push({ t: snap(target, a.t + 0.6, b.t - 0.6), li: a.li + k, between: true });
+    }
+  }
+  if (fileE.length) {
+    // şarkının başı: ilk duyulan satırdan önceki satırlar, vokalin girdiği yere doğru geriye
+    // her bölümün başı (ilk satır ya da sözlerde geriye dönülen yer, ör. nakarat yeniden):
+    // önündeki duyulmamış satırlar şarkıcının söylediği yere doğru geriye konur
+    for (let i = 0; i < fileE.length; i++) {
+      const f = fileE[i], prev = fileE[i - 1];
+      if (prev && prev.li < f.li) continue;                   // sıra ileri gidiyor: aradakiler yukarıda
+      // geriye dönüş yalnızca aynı kısa bölümün tekrarıysa (ör. son nakarat): bölüm en çok 4 satır sayılır
+      const lim = prev ? 3 - (prev.li - f.li) : 8;
+      if (lim < 1) continue;
+      const floor = prev ? prev.t + 1.5 : 0;
+      let up = f.t;
+      for (let k = 1; k <= f.li && k <= lim; k++) {
+        const target = up - step;
+        if (target < floor) break;
+        const t = snap(target, Math.max(floor, target - 2.5), up - 0.8, 2.5);
+        if (inVocal(t, t + 2) < 0.2) break;
+        extra.push({ t, li: f.li - k, between: true }); up = t;
+      }
+    }
+    // sonu: son duyulan satırdan sonrakiler
+    const z = fileE[fileE.length - 1]; let dn = z.t;
+    for (let k = 1; z.li + k < nL && k <= 6; k++) {
+      const target = dn + step;
+      const t = snap(target, dn + 0.8, target + 2.5, 2.5);
+      if (inVocal(t, t + 2) < 0.2) break;
+      extra.push({ t, li: z.li + k, between: true }); dn = t;
+    }
+  }
+  const all = entries.concat(extra).sort((a, b) => a.t - b.t);
+  const out = []; let prev = -1;
+  for (const e of all) {
+    const t = Math.max(e.t, prev + 0.4); prev = t;
+    if (e.li != null) { out.push([Math.round(t * 1000), lines[e.li][1], e.between ? 'a' : 'f']); if (e.between) stats.between++; else stats.fileLines++; }
+    else { out.push([Math.round(t * 1000), e.text, 'w']); stats.whisperLines++; }
+  }
+  return { lines: out, stats, dbg };
+}
