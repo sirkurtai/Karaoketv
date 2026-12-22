@@ -3,7 +3,7 @@
 // Hazırlık: TV box sesi indirip çözer → telefon vokali ayırır (Spleeter, ekran kartı) →
 // Whisper söylenen kelimeleri okur → satırlar şarkıcının cümle başlarına oturtulur →
 // 4 kanallı ses (müzik + vokal) ve satır zamanları TV'ye gider.
-import { alignLines, phraseOnsets, snapLines, regions, windows, cleanWords, crossCheck } from './sync.js';
+import { alignLines, phraseOnsets, snapLines, regions } from './sync.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -273,64 +273,55 @@ async function prepare(job) {
   window.ktv?.refresh?.();
 }
 
-// Whisper ile söylenen kelimeleri okuyup satırları kesin yerlerine koyar; TV'ye yalnızca satırlar gider.
+// Sözlerin dili (Whisper'a söylenir)
+const langOf = lines => {
+  const t = lines.map(l => l[1]).join(' ');
+  if (/[\u0600-\u06FF]/.test(t)) return 'ar';
+  if (/[\u0400-\u04FF]/.test(t)) return 'ru';
+  return looksTurkish(lines) ? 'tr' : 'en';
+};
+
 /**
- * Whisper ayrılmış vokali okur, duyduklarını söz dosyasıyla çapraz kontrol eder (sync.js crossCheck).
+ * Sözler sırasıyla Whisper'a verilir (asrworker.js sequentialAlign): şarkıda parça parça ilerlenir, her parçada
+ * sıradaki satırlardan hangilerinin söylendiği sesle ölçülür ve saniyeleri bulunur. Whisper'ın kendi yazdığı hiçbir
+ * şey ekrana çıkmaz; yalnızca söz dosyasındaki satırlar. Duyulamayan satırlar komşularının arasına, vokal olan yere konur.
  * Dönüş: { lines, info } ya da null (Whisper bu telefonda çok yavaşsa; ekranda söylenir).
  */
-async function whisperLines(job, title = 'Sözler vokalle karşılaştırılıyor') {
-  const lyr = job.lyr, voc = job.voc, dur = voc.length / 16000;
+async function whisperLines(job, title = 'Sözler vokalle eşleştiriliyor') {
+  const lyr = job.lyr, voc = job.voc;
   show(job, 'Kelime okuyucu açılıyor…', 0.52, 'dim', 'asr-load');
   try { await asrAsk({ type: 'load' }); }
   catch (err) { asrReset(); throw new Error('kelime okuyucu: ' + err.message); }
-  const { regs, db } = regions(voc);
-  const wins = windows(regs, db, dur);
-  const total = wins.reduce((t, w) => t + w[1] - w[0], 0) || 1;
-  const language = looksTurkish(lyr.lines) ? 'turkish' : null;
-  const words = []; let done = 0, k = 0, lastMs = 0; const ta = performance.now();
-  for (const [a, b] of wins) {
-    k++;
-    show(job, `${title}: %${Math.round(100 * done / total)} (parça ${k}/${wins.length}${lastMs ? `, son parça ${Math.round(lastMs / 1000)} sn` : ''})`, 0.55 + 0.43 * done / total, 'dim', 'asr-run');
-    let res; const tw = performance.now();
-    // bir parça 60 sn'yi geçerse Whisper bu telefonda çok yavaş çalışıyor demektir
-    // yalnızca sayfanın gerçekten çalıştığı süre sayılır (ekran kilitliyken geçen süre sayılmaz)
-    let active = 0, tick = performance.now(), guard;
-    const slow = new Promise((_, no) => { guard = setInterval(() => {
-      const now = performance.now(), gap = now - tick; tick = now;
-      if (gap < 3000 && document.visibilityState === 'visible') active += gap;
-      if (active > 60000) no(new Error('slow'));
-    }, 1000); });
-    try { res = await Promise.race([asrAsk({ type: 'run', audio: voc.slice(Math.floor(a * 16000), Math.floor(b * 16000)), offset: a, language }), slow]); }
-    catch (err) {
-      clearInterval(guard); asrReset();
-      if (err.message === 'slow') { job.slowAt = k; return null; }
-      throw new Error('kelime okuma: ' + err.message);
-    }
-    clearInterval(guard);
-    lastMs = Math.min(performance.now() - tw, active + 1000);
-    words.push(...cleanWords(res.words.filter(w => w[0]), res.text));
-    done += b - a;
-  }
-  // 1. aşama: Whisper'ın duyduklarıyla satırların kaba yeri ve şarkının yapısı (nakarat tekrarları)
+  const { db } = regions(voc);
   const onsets = job.onsets || phraseOnsets(db).onsets;
-  const cc = crossCheck(lyr.lines, words, regs, onsets);
-  const entries = cc.lines.filter(l => l[2] !== 'w').map(l => ({ t: l[0] / 1000, text: l[1] }));
-  // 2. ve 3. aşama: sözler Whisper'a verilir; her satırın saniyesini o bulur, sesle uymayan satır atılır,
-  // satırı olmayan şarkı bölümlerinde sözlerden hangisinin söylendiğini o söyler
-  show(job, `${title}: satırlar sesle eşleştiriliyor`, 0.97, 'dim', 'asr-align');
+  const ta = performance.now();
+  show(job, `${title}: %0`, 0.55, 'dim', 'asr-align');
+  // 2 dakika (yalnızca sayfanın gerçekten çalıştığı süre) hiç ilerleme olmazsa Whisper bu telefonda çok yavaş demektir
+  let active = 0, tick = performance.now(), guard, lastFrac = 0;
+  const slow = new Promise((_, no) => { guard = setInterval(() => {
+    const now = performance.now(), gap = now - tick; tick = now;
+    if (gap < 3000 && document.visibilityState === 'visible') active += gap;
+    if (active > 120000) no(new Error('slow'));
+  }, 1000); });
   let al;
   try {
-    al = await asrAsk({ type: 'align', voc: voc.slice(), fileLines: lyr.lines.map(l => l[1]), entries, onsets, db: Array.from(db) },
-      d => { if (d.total) show(job, `${title}: satırlar sesle eşleştiriliyor (${d.align}/${d.total})`, 0.97 + 0.03 * d.align / d.total); });
-  } catch (err) { asrReset(); throw new Error('sözleri sesle eşleştirme: ' + err.message); }
+    al = await Promise.race([asrAsk({ type: 'salign', voc: voc.slice(), lines: lyr.lines, onsets, db: Array.from(db), lang: langOf(lyr.lines) },
+      d => { if (d.frac != null && d.frac > lastFrac) { lastFrac = d.frac; active = 0; show(job, `${title}: %${Math.round(100 * d.frac)}`, 0.55 + 0.44 * d.frac); } }), slow]);
+  } catch (err) {
+    clearInterval(guard); asrReset();
+    if (err.message === 'slow') { job.slowAt = Math.round(100 * lastFrac); return null; }
+    throw new Error('sözleri sesle eşleştirme: ' + err.message);
+  }
+  clearInterval(guard);
   asrReset();   // okuyucu kapanır: bellek boşalır
-  const lines = al.lines.map(l => [l[0], l[1], l[2]]);
-  window.__ktv2 = { words, cc, al };
-  // söz kaydı: Whisper'ın duydukları, her cümlede verilen karar ve sesle eşleştirme (sorun olursa bu dosya gönderilir)
-  job.debug = { v: 2, at: new Date().toISOString(), song: job.song, file: { artist: lyr.artist, track: lyr.track, lines: lyr.lines }, words, dbg: cc.dbg, stats: cc.stats, stage1: cc.lines, align: al.logs, lines: al.lines };
-  const nH = al.lines.filter(l => l[2] === 'hiz').length, nE = al.lines.filter(l => l[2] === 'ek').length, nX = entries.length - nH;
+  // [ms, metin, nasıl]  nasıl: 'hiz' sesle eşleşti, 'ara' duyulamadı, komşularının arasına kondu
+  const lines = al.lines.map(l => [l[0], l[1], l[4] === 'h' ? 'hiz' : 'ara']);
+  window.__ktv2 = { al };
+  // söz kaydı: her parçada verilen karar (sorun olursa bu dosya gönderilir)
+  job.debug = { v: 3, at: new Date().toISOString(), song: job.song, file: { artist: lyr.artist, track: lyr.track, lines: lyr.lines }, align: al.logs, lines: al.lines, ms: Math.round(al.ms) };
+  const nH = lines.filter(l => l[2] === 'hiz').length, nA = lines.length - nH;
   const info = !lines.length ? 'sözler bu kayıtta bulunamadı (söz dosyası başka bir şarkıya ait olabilir)'
-    : `${lines.length} satır sesle eşleşti` + (nE ? ` (${nE} tekrar satırı eklendi)` : '') + (nX > 0 ? ` · ${nX} satır sesle uymadığı için atıldı` : '') +
+    : `${lines.length} satır yerleşti: ${nH} satır sesle eşleşti` + (nA ? `, ${nA} satır duyulamadı, sırasıyla arasına kondu` : '') +
       ` · ilk satır ${mmss(lines[0][0] / 1000)} · sözler ${Math.round((performance.now() - ta) / 1000)} sn`;
   return { lines, info };
 }
@@ -339,7 +330,7 @@ async function refine(job) {
   const s = job.song, lyr = job.lyr;
   const res = await whisperLines(job);
   if (!res) {
-    show(job, `Hazır: ${job.place === 0 ? "TV'de çalıyor" : 'TV sırasında'} · sözler ilk yerleştirmeyle kaldı: kelime okuma bu telefonda çok yavaş (${job.slowAt}. parça 60 sn'yi geçti) · ${job.sepInfo}`, 1, 'ok');
+    show(job, `Hazır: ${job.place === 0 ? "TV'de çalıyor" : 'TV sırasında'} · sözler eklenemedi: kelime okuma bu telefonda çok yavaş (%${job.slowAt}'de 2 dakika ilerlemedi) · ${job.sepInfo}`, 1, 'ok');
     job.voc = null; return;
   }
   const add = await api('/api/prepared/add', {

@@ -43,11 +43,11 @@ onmessage = async e => {
         { device: 'wasm', dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' } });
       asr.__tf = { Tensor };
       postMessage({ type: 'loaded', ms: performance.now() - t0 });
-    } else if (m.type === 'align') {
-      // 2. ve 3. aşama: sözler Whisper'a verilir, satırların saniyesini o bulur (zorla hizalama)
+    } else if (m.type === 'salign') {
+      // sözler sırasıyla Whisper'a verilir; şarkıda parça parça ilerlenip her satırın saniyesi bulunur
       const t0 = performance.now(), logs = [];
-      const lines = await stage23(asr, m.voc, m.fileLines, m.entries, m.onsets, m.db,
-        s => logs.push(s), (k, n) => postMessage({ type: 'progress', align: k, total: n }));
+      const lines = await sequentialAlign(asr, m.voc, m.lines, m.db, m.onsets,
+        s => logs.push(s), f => postMessage({ type: 'progress', frac: f }), m.lang || 'tr');
       postMessage({ type: 'aligned', lines, logs, ms: performance.now() - t0 });
     } else if (m.type === 'run') {
       const t0 = performance.now();
@@ -60,233 +60,425 @@ onmessage = async e => {
   }
 };
 
-// ======================================================================= zorla hizalama (sözler Whisper'a verilir)
-// Zorla hizalama (forced alignment): sözler Whisper'a verilir, Whisper her kelimenin saniyesini söyler.
-// Tarayıcıda ve Node'da aynı kod: transformers.js pipeline nesnesi (asr) kullanılır.
+// ======================================================================= sıralı zorla hizalama (sözler Whisper'a verilir)
+// Sıralı zorla hizalama (OKBA Karaoke): söz dosyasındaki satırlar şarkıdaki sırayla Whisper'a verilir.
+// Şarkıda baştan sona ilerlenir; her adımda "buradan başlayan parçada sıradaki satırlardan kaçı söyleniyor?"
+// sorusu Whisper'ın verdiği olasılıklarla cevaplanır (satırlar + "burada söz bitti" işaretinin olasılığı),
+// sonra o satırların saniyesi Whisper'ın dikkat haritasından (DTW) bulunur.
+// Whisper'ın kendi yazdığı hiçbir şey kullanılmaz; ekrana yalnızca sözdeki satırlar çıkar.
+
 const SOT = 50258, TRANSCRIBE = 50359, NOTS = 50363, EOT = 50257;
-const LANG = { tr: 50268, en: 50259 };
+const LANG = { en: 50259, de: 50261, es: 50262, ru: 50263, fr: 50265, tr: 50268, ar: 50272, fa: 50300, ku: 50268 };
 
 function medianFilter(a, w) {
-  const h = w >> 1, out = new Float32Array(a.length), buf = [];
+  const h = w >> 1, out = new Float32Array(a.length), buf = new Float32Array(w);
   for (let i = 0; i < a.length; i++) {
-    buf.length = 0;
-    for (let k = i - h; k <= i + h; k++) buf.push(a[Math.min(a.length - 1, Math.max(0, k))]);
-    buf.sort((x, y) => x - y); out[i] = buf[h];
+    for (let k = -h; k <= h; k++) buf[k + h] = a[Math.min(a.length - 1, Math.max(0, i + k))];
+    buf.sort(); out[i] = buf[h];
   }
   return out;
 }
 
-function dtw(cost, N, M) {   // cost: Float32Array N*M (küçük = iyi)
-  const D = new Float64Array((N + 1) * (M + 1)).fill(Infinity), T = new Int8Array((N + 1) * (M + 1));
+function dtw(cost, N, M) {
+  const W = M + 1, D = new Float64Array((N + 1) * W).fill(Infinity), T = new Int8Array((N + 1) * W);
   D[0] = 0;
   for (let i = 1; i <= N; i++) for (let j = 1; j <= M; j++) {
-    const c0 = D[(i - 1) * (M + 1) + j - 1], c1 = D[(i - 1) * (M + 1) + j], c2 = D[i * (M + 1) + j - 1];
+    const c0 = D[(i - 1) * W + j - 1], c1 = D[(i - 1) * W + j], c2 = D[i * W + j - 1];
     let c = c0, t = 0;
     if (c1 < c) { c = c1; t = 1; }
     if (c2 < c) { c = c2; t = 2; }
-    D[i * (M + 1) + j] = cost[(i - 1) * M + j - 1] + c; T[i * (M + 1) + j] = t;
+    D[i * W + j] = cost[(i - 1) * M + j - 1] + c; T[i * W + j] = t;
   }
   const ti = [], tj = []; let i = N, j = M;
   while (i > 0 || j > 0) {
     ti.push(i - 1); tj.push(j - 1);
     if (i === 0) { j--; continue; } if (j === 0) { i--; continue; }
-    const t = T[i * (M + 1) + j];
+    const t = T[i * W + j];
     if (t === 0) { i--; j--; } else if (t === 1) i--; else j--;
   }
   return [ti.reverse(), tj.reverse()];
 }
 
-/**
- * audio: 16 kHz Float32Array (≤ 30 sn), texts: bu parçada söylenen satırlar (sırayla).
- * Dönüş: her satır için { t (sn, parça başından), words: [[kelime, bas]], logp (ortalama token olasılığı) }
- */
-/** Bir parçanın sesini bir kez kodlar (encoder); aynı parçada birçok söz denemesi bunu kullanır. */
+/** Bir parçanın sesi bir kez kodlanır (encoder); aynı parçada birçok deneme bunu kullanır. */
 async function encodeWindow(asr, audio) {
   const { input_features } = await asr.processor(audio);
   const o = await asr.model.sessions.model.run({ input_features: input_features.ort_tensor });
   return { enc: new asr.__tf.Tensor(o.last_hidden_state), F: Math.min(1500, Math.ceil(audio.length / 320)) };
 }
 
-/** Verilen satırların bu parçada söylenme olasılığı (ortalama token log-olasılığı); hızlı, yalnızca çözücü. */
-async function scoreLines(asr, win, texts, lang = 'tr') {
-  const r = await alignWindow(asr, null, texts, lang, null, win, true);
-  return r;
+const tokCache = new Map();
+function toks(asr, text) {
+  if (!tokCache.has(text)) tokCache.set(text, asr.tokenizer.encode(' ' + text.trim(), { add_special_tokens: false }));
+  return tokCache.get(text);
 }
 
-async function alignWindow(asr, audio, texts, lang = 'tr', heads = null, win = null, scoreOnly = false) {
+async function decode(asr, win, ids) {
   const { Tensor } = asr.__tf;
-  if (!win) win = await encodeWindow(asr, audio);
-  const tok = asr.tokenizer;
-  const prefix = [SOT, LANG[lang] ?? LANG.tr, TRANSCRIBE, NOTS];
-  const lineToks = texts.map(t => tok.encode(' ' + t.trim(), { add_special_tokens: false }));
-  const ids = [...prefix, ...lineToks.flat(), EOT];
   const decoder_input_ids = new Tensor('int64', BigInt64Array.from(ids.map(BigInt)), [1, ids.length]);
-  const out = await asr.model.forward({ encoder_outputs: win.enc, decoder_input_ids });
-  heads = heads || asr.model.generation_config?.alignment_heads || asr.model.config.alignment_heads;
-  const T = ids.length, F = win.F;
-  const logpOf = () => {
-    const lg = out.logits, V = lg.dims[2], Ld = lg.data, lp = [];
-    for (let t = prefix.length - 1; t < T - 2; t++) {
-      let mx = -Infinity; for (let v = 0; v < V; v++) if (Ld[t * V + v] > mx) mx = Ld[t * V + v];
-      let se = 0; for (let v = 0; v < V; v++) se += Math.exp(Ld[t * V + v] - mx);
-      lp.push(Ld[t * V + ids[t + 1]] - mx - Math.log(se));
-    }
-    return lp;
-  };
-  if (scoreOnly) {
-    const lp = logpOf(); let p = 0;
-    return lineToks.map(tk => { const x = lp.slice(p, p + tk.length); p += tk.length; return x.reduce((a, b) => a + b, 0) / Math.max(1, x.length); });
+  return await asr.model.forward({ encoder_outputs: win.enc, decoder_input_ids });
+}
+
+function logSoftmaxAt(L, V, t) {
+  let mx = -Infinity; for (let v = 0; v < V; v++) if (L[t * V + v] > mx) mx = L[t * V + v];
+  let se = 0; for (let v = 0; v < V; v++) se += Math.exp(L[t * V + v] - mx);
+  return { mx, lse: mx + Math.log(se) };
+}
+
+/**
+ * Bu parçada texts[0..k) söylenip sonra sözün bitme olasılığı, her k için tek geçişte:
+ * dönüş { score[k] = log P(satır 1..k, sonra bitiş), avg[k] = k. satırın ortalama token olasılığı }
+ */
+async function prefixScores(asr, win, texts, lang = 'tr', ctx = null) {
+  const prefix = [SOT, LANG[lang] ?? LANG.tr, TRANSCRIBE, NOTS, ...(ctx ? toks(asr, ctx) : [])];
+  const lt = texts.map(t => toks(asr, t));
+  const ids = [...prefix, ...lt.flat()];
+  const out = await decode(asr, win, ids);
+  const lg = out.logits, V = lg.dims[2], L = lg.data;
+  const score = [], avg = [null];
+  let cum = 0, pos = prefix.length - 1;
+  const eotAt = p => { const { lse } = logSoftmaxAt(L, V, p); return L[p * V + EOT] - lse; };
+  score.push(eotAt(pos));
+  for (let i = 0; i < lt.length; i++) {
+    let s = 0;
+    for (let k = 0; k < lt[i].length; k++) { const { lse } = logSoftmaxAt(L, V, pos); s += L[pos * V + lt[i][k]] - lse; pos++; }
+    cum += s; avg.push(s / Math.max(1, lt[i].length));
+    score.push(cum + eotAt(pos));
   }
-  const att = {};
-  for (const k in out) if (k.startsWith('cross_attentions.')) att[+k.split('.')[1]] = out[k];
-  const H = heads.length, W = new Float32Array(T * F);
+  return { score, avg };
+}
+
+/** texts parçada söyleniyor: her satırın başlangıcı ve sözün bittiği an (sn, parça başından). */
+async function alignTexts(asr, win, texts0, heads, lang = 'tr', ctx = null) {
+  const prefix = [SOT, LANG[lang] ?? LANG.tr, TRANSCRIBE, NOTS];
+  const texts = ctx ? [ctx, ...texts0] : texts0;
+  const lt = texts.map(t => toks(asr, t));
+  const ids = [...prefix, ...lt.flat(), EOT];
+  const out = await decode(asr, win, ids);
+  const T = ids.length, F = win.F, H = heads.length, Wm = new Float32Array(T * F);
   for (const [l, h] of heads) {
-    const a = att[l], dims = a.dims, data = a.data;            // [1, heads, T, 1500]
-    const S = dims[3];
+    const a = out[`cross_attentions.${l}`], S = a.dims[3], data = a.data;
     const m = new Float32Array(T * F);
     for (let t = 0; t < T; t++) for (let f = 0; f < F; f++) m[t * F + f] = data[(h * T + t) * S + f];
-    // her karede kelimeler boyunca normalize (Whisper'ın yaptığı gibi), sonra karelerde medyan süzgeç
     for (let f = 0; f < F; f++) {
       let s = 0, s2 = 0; for (let t = 0; t < T; t++) { const v = m[t * F + f]; s += v; s2 += v * v; }
       const mean = s / T, sd = Math.sqrt(Math.max(1e-12, s2 / T - mean * mean));
       for (let t = 0; t < T; t++) m[t * F + f] = (m[t * F + f] - mean) / sd;
     }
-    for (let t = 0; t < T; t++) { const row = medianFilter(m.subarray(t * F, t * F + F), 7); for (let f = 0; f < F; f++) W[t * F + f] += row[f] / H; }
+    for (let t = 0; t < T; t++) { const row = medianFilter(m.subarray(t * F, t * F + F), 7); for (let f = 0; f < F; f++) Wm[t * F + f] += row[f] / H; }
   }
-  // önek ve sondaki EOT çıkarılır
-  const n = T - prefix.length - 1, cost = new Float32Array(n * F);
-  for (let t = 0; t < n; t++) for (let f = 0; f < F; f++) cost[t * F + f] = -W[(t + prefix.length) * F + f];
+  // önek çıkar, EOT kalsın (sözün bittiği yer)
+  const n = T - prefix.length, cost = new Float32Array(n * F);
+  for (let t = 0; t < n; t++) for (let f = 0; f < F; f++) cost[t * F + f] = -Wm[(t + prefix.length) * F + f];
   const [ti, tj] = dtw(cost, n, F);
   const start = new Float32Array(n).fill(-1);
   for (let k = 0; k < ti.length; k++) if (start[ti[k]] < 0) start[ti[k]] = tj[k] * 0.02;
-  // token olasılıkları (zorla verilen sözün sesle ne kadar uyduğu)
-  const logp = logpOf();
   const res = []; let p = 0;
   for (let i = 0; i < texts.length; i++) {
-    const tk = lineToks[i], words = [];
-    let cur = null;
-    for (let k = 0; k < tk.length; k++) {
-      const piece = tok.decode([tk[k]]);
-      if (piece.startsWith(' ') || !cur) { cur = [piece.trim(), start[p + k]]; words.push(cur); } else cur[0] += piece;
-    }
-    const lp = logp.slice(p, p + tk.length);
-    res.push({ t: start[p], words, logp: lp.reduce((a, b) => a + b, 0) / Math.max(1, lp.length) });
+    const tk = lt[i];
+    // ilk kelimenin bitişi: ikinci kelimenin başı (yoksa satırın sonu)
+    let w2 = -1; for (let k = 1; k < tk.length; k++) { if (asr.tokenizer.decode([tk[k]]).startsWith(' ')) { w2 = p + k; break; } }
+    // ilk token uzun bir sessizliği/müziği yutmuşsa (DTW başa yapışır) başlangıç ikinci tokene göre alınır
+    let t0 = start[p]; const t1 = start[p + 1];
+    if (t1 - t0 > 1.0) t0 = t1 - 0.5;
+    const lineEnd = start[p + tk.length];
+    res.push({ t: t0, w0end: w2 >= 0 ? start[w2] : t0 + Math.max(0.3, (lineEnd - t0) / 2) });
     p += tk.length;
   }
-  return res;
+  return { lines: ctx ? res.slice(1) : res, ctxLine: ctx ? res[0] : null, end: start[n - 1] };
 }
 
-// 2. ve 3. aşama: Whisper'a sözler verilir, her satırın saniyesini o söyler (zorla hizalama).
-// entries: 1. aşamanın yerleştirdiği satırlar [{ t, text }], fileLines: söz dosyası metinleri (sırayla),
-// voc: 16 kHz vokal, onsets: şarkıcının cümle başları (sn), db: 50 ms vokal enerjisi (dB).
-
-const ACCEPT_LINE = -3.5, ACCEPT_BLOCK = -2.5;
-
-async function stage23(asr, voc, fileLines, entries, onsets, db, log = () => { }, prog = () => { }) {
-  const dur = voc.length / 16000;
-  const cut = (a, b) => voc.slice(Math.max(0, Math.round(a * 16000)), Math.min(voc.length, Math.round(b * 16000)));
-  // satır başı: Whisper'ın verdiği ilk kelimenin bitişinden önceki en yakın vokal başlangıcı
-  // satırın başladığı an: Whisper'ın ilk kelimesinin bitişinden önceki son "sessizlikten sese geçiş".
-  // Önce cümle başları listesine bakılır; orada yoksa Whisper'ın verdiği ana en yakın vadiden (≥15 dB yükselen) başlatılır.
-  const dbAt = t => db[Math.max(0, Math.min(db.length - 1, Math.round(t / 0.05)))];
-  const snap = (fa, w0end) => {
-    const c = onsets.filter(o => o >= fa - 0.8 && o < w0end - 0.05);
-    if (c.length) return c[c.length - 1];
-    let best = null;
-    for (let t = Math.max(0, fa - 0.8); t < w0end - 0.05; t += 0.05) {
-      const v = dbAt(t);
-      if (!(v <= dbAt(t - 0.05) && v <= dbAt(t + 0.05))) continue;           // vadi
-      let up = -Infinity; for (let u = t + 0.05; u <= t + 0.3; u += 0.05) up = Math.max(up, dbAt(u));
-      if (up - v >= 15 && (best == null || Math.abs(t + 0.05 - fa) < Math.abs(best - fa))) best = t + 0.05;
-    }
-    return best != null ? +best.toFixed(2) : fa;
-  };
-  // --- 2. aşama: 1. aşamanın satırlarını gruplar halinde hizala, sesle uymayanları at
-  const ent = entries.map(e => ({ ...e })).sort((a, b) => a.t - b.t);
-  const groups = []; let g = null;
-  for (const e of ent) { if (!g || e.t - g[0].t > 22 || e.t - g[g.length - 1].t > 8) { g = []; groups.push(g); } g.push(e); }
-  const placed = [];
-  let work = 0;
-  for (let k = 0; k < groups.length; k++) {
-    prog(++work, groups.length);
-    let G = groups[k];
-    const prev = groups[k - 1], next = groups[k + 1];
-    const a = Math.max(prev ? prev[prev.length - 1].t + 2.5 : 0, G[0].t - 3);
-    const b = Math.min(next ? next[0].t - 0.2 : dur, G[G.length - 1].t + 7, a + 29.5);
-    const win = await encodeWindow(asr, cut(a, b));
-    for (let tries = 0; tries < 3 && G.length; tries++) {
-      const r = await alignWindow(asr, null, G.map(e => e.text), 'tr', null, win);
-      const bad = r.map((x, i) => x.logp < ACCEPT_LINE ? i : -1).filter(i => i >= 0);
-      // iki satır 0.8 sn'den yakın düştüyse biri orada söylenmiyor: sesle daha az uyanı atılır
-      if (!bad.length) for (let i = 0; i + 1 < r.length; i++) {
-        const st0 = snap(a + r[i].t, a + (r[i].words[1] ? r[i].words[1][1] : r[i].t + 0.6));
-        const st1 = snap(a + r[i + 1].t, a + (r[i + 1].words[1] ? r[i + 1].words[1][1] : r[i + 1].t + 0.6));
-        if (st1 - st0 < 0.8) { bad.push(r[i].logp < r[i + 1].logp ? i : i + 1); break; }
-      }
-      if (!bad.length) {
-        r.forEach((x, i) => { const e = G[i]; e.fa = a + x.t; e.logp = x.logp; e.t = snap(e.fa, a + (x.words[1] ? x.words[1][1] : x.t + 0.6)); e.how = 'hiz'; placed.push(e); });
-        break;
-      }
-      log(`2: ${G.filter((e, i) => bad.includes(i)).map(e => e.text).join(', ')} sesle uymadı (${bad.map(i => r[i].logp.toFixed(1)).join(', ')}), atıldı`);
-      G = G.filter((e, i) => !bad.includes(i));
-    }
-  }
-  placed.sort((x, y) => x.t - y.t);
-  // --- 3. aşama: vokalde söylenen ama satırı olmayan yerler: sözlerden hangi satırlar söylendiğini Whisper'a sor
+/** Vokal enerjisinden söylenen kısımlar (sn): [[bas, bit]] */
+function sungPhrases(db) {
   const s = [...db].sort((x, y) => x - y), lo = s[Math.floor(s.length * 0.1)], hi = s[Math.floor(s.length * 0.97)], thr = lo + 0.5 * (hi - lo);
   const ph = []; let st = -1, quiet = 0;
   for (let k = 0; k <= db.length; k++) {
     const on = k < db.length && db[k] > thr;
     if (on) { if (st < 0) st = k; quiet = 0; } else if (st >= 0 && ++quiet >= 5) { ph.push([st * 0.05, (k - 4) * 0.05]); st = -1; quiet = 0; }
   }
-  const sung = ph.filter(p => p[1] - p[0] >= 1.0);
-  const covered = p => placed.some(e => e.t >= p[0] - 0.6 && e.t <= p[1]);
-  const free = sung.filter(p => !covered(p));
-  // ardışık boş cümleler parçalara (en çok 4 cümle, 28 sn)
-  const chunks = []; let c = null;
-  for (const p of free) {
-    const between = c && placed.some(e => e.t > c[c.length - 1][1] && e.t < p[0]);
-    if (!c || between || c.length >= 4 || p[1] - c[0][0] > 28 || p[0] - c[c.length - 1][1] > 6) { c = []; chunks.push(c); }
-    c.push(p);
+  return ph.filter(p => p[1] - p[0] >= 0.3);
+}
+
+/**
+ * voc: 16 kHz vokal, lines: söz satırları [[dosyaMs, metin]] (sırayla), db: 50 ms vokal enerjisi, onsets: cümle başları.
+ * Dönüş: [[ms, metin, sözdeki sırası, olasılık, nasıl]]  nasıl: 'h' duyuldu, 'a' arada (duyulmadı, sırası belli)
+ */
+async function sequentialAlign(asr, voc, lines, db, onsets, log = () => { }, prog = () => { }, lang = 'tr') {
+  const heads = asr.model.generation_config?.alignment_heads || asr.model.config.alignment_heads;
+  const dur = voc.length / 16000;
+  const cut = (a, b) => voc.slice(Math.max(0, Math.round(a * 16000)), Math.min(voc.length, Math.round(b * 16000)));
+  const dbAt = t => db[Math.max(0, Math.min(db.length - 1, Math.round(t / 0.05)))];
+  const silent = (() => { const s = [...db].sort((x, y) => x - y), lo = s[Math.floor(s.length * 0.1)], hi = s[Math.floor(s.length * 0.97)]; return lo + 0.25 * (hi - lo); })();
+  // satır başı: Whisper'ın verdiği yere en yakın cümle başı (sessizlikten sonra) ya da nefes çukuru (≥15 dB yükselen);
+  // bir önceki satırın başından en az 1 sn sonra olmalı
+  // satır başı: Whisper'ın verdiği yerin (fa) en çok 0.8 sn öncesinden 0.3 sn sonrasına kadarki en geç cümle başı
+  // (sessizlikten sonra), yoksa ilk kelime içindeki ilk cümle başı; yoksa en yakın nefes çukuru (şarkı içinde,
+  // ardından ≥15 dB yükselen); o da yoksa biraz daha öndeki cümle başı. Önceki satırın başından en az 1 sn sonra.
+  const snap = (fa, w0end, minT = 0) => {
+    const c = onsets.filter(o => o >= Math.max(minT, fa - 0.8) && o < w0end - 0.05);
+    const c1 = c.filter(o => o <= fa + 0.3);
+    if (c1.length) return c1[c1.length - 1];
+    if (c.length) return c[0];
+    // nefes çukuru: önce Whisper'ın yerine yakın (0.8 sn önce - 0.4 sn sonra); yoksa daha önde (1.5 sn'ye kadar)
+    // ama yalnızca gerçek bir nefes arası ise (en az 0.15 sn süren çukur)
+    const valley = (a, b, wide) => {
+      let best = null;
+      for (let t = Math.max(0, minT, a); t < b; t += 0.05) {
+        const v = dbAt(t);
+        if (!(v <= dbAt(t - 0.05) && v <= dbAt(t + 0.05)) || v < silent) continue;
+        let up = -Infinity; for (let u = t + 0.05; u <= t + 0.3; u += 0.05) up = Math.max(up, dbAt(u));
+        if (up - v < 15) continue;
+        if (wide && !(dbAt(t - 0.05) < up - 12 && dbAt(t - 0.1) < up - 12)) continue;
+        if (best == null || Math.abs(t + 0.05 - fa) < Math.abs(best - fa)) best = t + 0.05;
+      }
+      return best;
+    };
+    let best = valley(fa - 0.8, Math.min(w0end - 0.05, fa + 0.4), false);
+    if (best == null) best = valley(fa - 1.5, fa - 0.8, true);
+    if (best != null) return +best.toFixed(2);
+    const e = onsets.filter(o => o >= Math.max(minT, fa - 1.5) && o < fa - 0.8);
+    return e.length ? e[e.length - 1] : fa;
+  };
+  const idx = lines.map((l, i) => i).filter(i => lines[i][1] && lines[i][1].trim());   // boş satırlar atlanır
+  const L = idx.map(i => lines[i][1]);
+  const FT = idx.map(i => lines[i][0] / 1000);
+  const n = L.length;
+  const nk = t => t.toLocaleLowerCase('tr').replace(/[^\p{L}\p{N} ]/gu, '').trim();
+  // tekrar için aday başlangıçlar: bölüm başları (dosyada önünde 6 sn+ boşluk) ve tekrar eden blokların başı
+  const blockStart = new Set([0]);
+  for (let i = 1; i < n; i++) {
+    if (FT[i] - FT[i - 1] > 6) blockStart.add(i);
+    const same = L.findIndex(x => nk(x) === nk(L[i]));
+    if (same < i && L.findIndex(x => nk(x) === nk(L[i - 1])) === i - 1) blockStart.add(same);
   }
-  // aday bloklar: sözlerde tekrar eden bölümlerin başları + önceki satırın devamı + önceki bloğun tekrarı
-  const key = x => x.toLocaleLowerCase('tr').replace(/[^\p{L}\p{N} ]/gu, '').trim();
-  const firstIdx = new Map(); fileLines.forEach((l, i) => { const k = key(l); if (!firstIdx.has(k)) firstIdx.set(k, i); });
-  const repeatedStart = new Set();
-  for (let i = 0; i < fileLines.length; i++) for (let j = i + 1; j < fileLines.length; j++)
-    if (key(fileLines[i]) === key(fileLines[j]) && (i === 0 || key(fileLines[i - 1]) !== key(fileLines[j - 1]))) { repeatedStart.add(firstIdx.get(key(fileLines[i]))); }
-  for (const ch of chunks) {
-    prog(++work, groups.length + chunks.length);
-    const a = Math.max(0, ch[0][0] - 0.6), b = Math.min(dur, ch[ch.length - 1][1] + 0.6);
-    const before = placed.filter(e => e.t < a), prevE = before[before.length - 1];
-    const afterE = placed.find(e => e.t > b);
-    const prevIdx = prevE ? firstIdx.get(key(prevE.text)) : -1;
-    // sözlerin başlamasından önce (ilk satırdan önce sözde satır yoksa) ve bitişinden sonra aranmaz
-    if (!prevE && afterE && firstIdx.get(key(afterE.text)) === 0) { log(`3: ${ch[0][0].toFixed(1)}-${ch[ch.length - 1][1].toFixed(1)} sn: sözler başlamadan önce, atlandı`); continue; }
-    const starts = new Set([...repeatedStart]);
-    if (prevE) { starts.add(prevIdx + 1); for (let k = 1; k <= 4; k++) starts.add(prevIdx + 1 - k); }
-    if (afterE) { const ni = firstIdx.get(key(afterE.text)); for (let k = 1; k <= 4; k++) starts.add(ni - k); }
-    const win = await encodeWindow(asr, cut(a, b));
-    let best = null, tried = 0;
-    const nMax = Math.min(4, ch.length);
-    for (let n = nMax; n >= Math.max(1, nMax - 1) && !(best && best.avg > -1.5); n--) {
-      for (const s0 of starts) {
-        if (s0 < 0 || s0 + n > fileLines.length) continue;
-        const bl = fileLines.slice(s0, s0 + n);
-        const sc = await scoreLines(asr, win, bl); tried++;
-        const avg = sc.reduce((x, y) => x + y, 0) / sc.length;
-        if (avg >= ACCEPT_BLOCK && Math.min(...sc) >= ACCEPT_LINE && (!best || avg > best.avg)) best = { bl, avg, sc };
+  const ph = sungPhrases(db);
+  const voiced = (a, b) => { let on = 0; for (const [s, e] of ph) { const x = Math.max(a, s), y = Math.min(b, e); if (y > x) on += y - x; } return on / Math.max(0.05, b - a); };
+  const GOOD = -2.5;
+  // Satır sınıfı: G (iyi) / W (zayıf) / B (uymuyor). "kazanç" = sesle ve sessizlikle verilen olasılık farkı;
+  // Whisper'ın sesi duymadan yalnızca önceki satırı kopyalayarak verdiği yüksek olasılıkları ayıklar.
+  const cls = (a, g) => (a >= GOOD && g >= 1.2) || (a >= -6 && g >= 3.5) ? 'G' : (a >= -5.5 || g >= 2) ? 'W' : 'B';
+  // kabul: iyi satırlar ve iki iyi satırın arasında kalan en çok 2 zayıf satır
+  // (uzatılarak söylenen "Turnalar hey" gibi satırları Whisper iyi duyamaz ama sırası bellidir)
+  // Sözün son satırları için (arkasında başka satır yok) sonda kalan zayıf ama sesle belirgin uyan satır da kabul edilir.
+  const accept = (cl, eof, avg, gain) => {
+    let k = 0, v = 0, w = 0, run = 0;
+    for (let i = 0; i < cl.length; i++) {
+      if (cl[i] === 'G') { k = i + 1; v += 1 + w; w = 0; run = 0; continue; }
+      if (i === 0 && cl[i] === 'B') break;
+      if (++run > 2) break;
+      w += cl[i] === 'W' ? 0.5 : 0.25;
+    }
+    if (eof && k < cl.length && cl.length - k <= 2 && cl.slice(k).every((c, j) => avg[k + j] >= -3.5 && gain[k + j] >= 2)) { v += 0.5 * (cl.length - k); k = cl.length; }
+    return { k, v };
+  };
+  const valueOf = (cl, k) => { let v = 0, w = 0; for (let i = 0; i < k; i++) { if (cl[i] === 'G') { v += 1 + w; w = 0; } else w += cl[i] === 'W' ? 0.5 : 0.25; } return v; };
+  const quietest = (a, b) => { let best = b, v = 1e9; for (let t = a; t < b; t += 0.05) { const x = dbAt(t); if (x < v) { v = x; best = t; } } return best; };
+  const nullWin = await encodeWindow(asr, new Float32Array(16000 * 20));
+  const K = 8;
+  const out = [];
+  let p = 0, tc = ph.length ? Math.max(0, ph[0][0] - 0.5) : 0, guard = 0;
+  let ctx = null;            // son kabul edilen satır: { text, t }
+  while (tc < dur - 1 && guard++ < 400) {
+    const nextPh = ph.find(x => x[1] > tc + 0.2);
+    if (!nextPh) break;
+    if (!ctx && nextPh[0] > tc + 1) tc = Math.max(tc, nextPh[0] - 0.5);
+    // pencere sonu: tc+20'ye en yakın söz arası (en az 10 sn); yoksa 16-28 sn arasındaki en sessiz an
+    let end = Math.min(dur, tc + 28), bestGap = null;
+    for (let i = 0; i + 1 < ph.length; i++) {
+      const g0 = ph[i][1], g1 = ph[i + 1][0], mid = (g0 + g1) / 2;
+      if (g0 < tc + 10 || mid > tc + 28) continue;
+      if (bestGap == null || Math.abs(mid - (tc + 20)) < Math.abs(bestGap - (tc + 20))) bestGap = mid;
+    }
+    if (bestGap != null) end = bestGap; else if (end < dur) end = quietest(tc + 16, end);
+    if (dur - end < 4) end = dur;
+    if (voiced(tc, end) < 0.08) { log(`${tc.toFixed(1)}-${end.toFixed(1)} sn: vokal yok`); prog(Math.min(1, end / dur)); tc = end; ctx = null; continue; }
+    const win = await encodeWindow(asr, cut(tc, end));
+    const cx = ctx ? ctx.text : null;
+    const cands = [], tried = [], seenSeq = new Set();
+    const scoreStarts = async (starts, jump, tag) => {
+      for (const [s, pen] of starts) {
+        // aynı metinle başlayan adaylar (nakarat sözde birkaç kez yazılmış) bir kez denenir
+        const key = L.slice(s, s + 4).map(nk).join('|');
+        if (seenSeq.has(key)) continue;
+        seenSeq.add(key);
+        if (globalThis.__sfaStats) globalThis.__sfaStats[tag] = (globalThis.__sfaStats[tag] || 0) + 1;
+        const texts = L.slice(s, s + K);
+        if (!texts.length) continue;
+        const r = await prefixScores(asr, win, texts, lang, cx);
+        const avg = r.avg.slice(1);
+        if (Math.max(...avg.slice(0, 3)) < -4) { tried.push(`${s}:-`); continue; }
+        // sessizlikle karşılaştırma yalnızca gerektiğinde: bir satır kendisinden önce (bağlamda ya da aynı dizide)
+        // geçiyorsa (Whisper kopyalayabilir) ya da olasılığı kararsız bölgedeyse (-6 ile -2.5 arası)
+        const seen = new Set(cx ? [nk(cx)] : []);
+        const needNull = texts.some((t, i) => { const r = seen.has(nk(t)); seen.add(nk(t)); return r || (avg[i] < GOOD && avg[i] >= -6); });
+        let gain;
+        if (needNull && globalThis.__sfaStats) globalThis.__sfaStats.null = (globalThis.__sfaStats.null || 0) + 1;
+        if (needNull) { const z = await prefixScores(asr, nullWin, texts, lang, cx); gain = avg.map((a, i) => a - z.avg[i + 1]); }
+        else gain = avg.map(a => a >= GOOD ? 9 : 0);
+        const cl = avg.map((a, i) => cls(a, gain[i]));
+        const eof = s + texts.length === n;
+        const a = accept(cl, eof, avg, gain);
+        const tailOk = i => eof && avg[i] >= -3.5 && gain[i] >= 2;
+        tried.push(`${s}:${a.k}(${avg.slice(0, 3).map((x, i) => x.toFixed(1) + '/' + gain[i].toFixed(1)).join(",")})`);
+        // sıradan sapan başlangıç (atlama/tekrar) için ilk satırın sesle uyması gerekir
+        const firstOk = !jump || cl[0] === 'G' || (avg[0] >= -3.5 && gain[0] >= 2 && (cl[1] === 'G' || (texts.length === 1 && tailOk(0))));
+        if (a.k > 0 && firstOk) cands.push({ s, pen, k: a.k, val: a.v + pen, avg, gain, cl, ok: i => cl[i] === 'G' || tailOk(i) });
+      }
+    };
+    const validate = async () => {
+      cands.sort((x, y) => y.val - x.val || Math.abs(x.s - p) - Math.abs(y.s - p));
+      let best = null;
+      for (const c of cands.slice(0, 10)) {
+        if (best && c.val <= best.val) break;        // ham değer üst sınırdır; daha iyisi çıkamaz
+        if (c.validated) { if (!best || c.vval > best.val) best = c.vbest; continue; }
+        c.validated = true;
+        const texts = L.slice(c.s, c.s + c.k);
+        if (globalThis.__sfaStats) globalThis.__sfaStats.val = (globalThis.__sfaStats.val || 0) + 1;
+        const al = await alignTexts(asr, win, texts, heads, lang, cx);
+        const T = al.lines.map(x => tc + x.t);
+        let k = 0;
+        for (let i = 0; i < texts.length; i++) {
+          const e = i + 1 < texts.length ? T[i + 1] : tc + al.end;
+          const okLen = e - T[i] >= 0.6, okIn = T[i] < end - 0.6, okV = voiced(T[i], Math.max(e, T[i] + 0.6)) >= 0.25;
+          if (!(okLen && okIn && okV)) break;
+          k = i + 1;
+        }
+        while (k > 0 && !c.ok(k - 1)) k--;     // sonda zayıf satır bırakılmaz
+        if (false) log(`   aday ${c.s} k=${c.k} -> ${k} T=${T.map(x => x.toFixed(1)).join(",")} end=${(tc + al.end).toFixed(1)}`);
+        if (!k) { c.vval = -Infinity; continue; }
+        const cand = { ...c, k, val: valueOf(c.cl, k) + c.pen, al, texts: texts.slice(0, k) };
+        c.vval = cand.val; c.vbest = cand;
+        if (!best || cand.val > best.val) best = cand;
+      }
+      return best;
+    };
+    // 1) sıradan devam (veya 1-2 satır atlayarak)
+    const st = new Map();
+    for (let s = p; s <= Math.min(n - 1, p + 2); s++) st.set(s, -1.5 * (s - p));
+    await scoreStarts([...st].filter(([s]) => s === p), false, 's1');
+    // sıradaki satır iyi uyuyorsa (en az iki satır) atlamalı başlangıçlar denenmez
+    if (!cands.some(c => c.s === p && c.k >= 2 && c.cl[0] === 'G')) await scoreStarts([...st].filter(([s]) => s !== p), true, 's1j');
+    let best = await validate();
+    // 2) sıradan devam iki satırdan azsa ve pencerede açıklanmamış vokal kaldıysa: tekrarlar (nakarat vb.)
+    const lastStart = best ? tc + best.al.lines[best.k - 1].t : tc;
+    if ((!best || best.k < 2 || best.val < 2) && voiced(lastStart + 3, end) * (end - lastStart - 3) > 2) {
+      const rp = new Map();
+      for (let s = Math.max(0, p - 8); s < p; s++) rp.set(s, -1);
+      for (const s of blockStart) if (s < p && !rp.has(s)) rp.set(s, -1);
+      await scoreStarts([...rp], true, 's2');
+      best = await validate();
+    }
+    // 3) hiçbiri uymadı ama pencerede ses var: daha ileriden başlayan satırlar (takılıp kalmamak için)
+    if (!best && voiced(tc, end) > 0.25 && p + 3 < n) {
+      const far = new Map();
+      for (const s of blockStart) if (s > p + 2) far.set(s, -0.6 * Math.min(s - p, 10));
+      await scoreStarts([...far], true, 's3');
+      best = await validate();
+    }
+    prog(Math.min(1, tc / dur));
+    if (!best) {
+      log(`${tc.toFixed(1)}-${end.toFixed(1)} sn${cx ? " [" + cx + "]" : ""}: söz yok [${tried.join(' ')}]`);
+      // pencerenin sonuna doğru başlayan bir söylenen kısım varsa bir sonraki pencere oradan başlar (satır bölünmesin)
+      const lp = ph.filter(x => x[0] > tc + 5 && x[0] < end && x[1] > end - 1.5).pop();
+      tc = lp ? lp[0] - 0.3 : end; ctx = null; continue;
+    }
+    // satırlar pencerenin başındaki başka bir sese yapışmış olabilir: sonrasında uzun, sesli bir kısım kaldıysa
+    // aynı satırları o kısımda da dene; orada belirgin şekilde daha iyi uyuyorlarsa oraya yerleştir.
+    let base = tc, al = best.al;
+    const eot = tc + al.end;
+    const later = ph.find(x => x[0] > eot + 0.5 && x[1] - x[0] >= 1.0 && x[0] < end - 1.5);
+    if (later && !cx) {
+      const w2 = await encodeWindow(asr, cut(later[0] - 0.4, end));
+      const r2 = await prefixScores(asr, w2, best.texts, lang, null);
+      const w1 = await encodeWindow(asr, cut(tc, Math.min(end, eot + 0.5)));
+      const r1 = await prefixScores(asr, w1, best.texts, lang, null);
+      const m = a => a.slice(1).reduce((x, y) => x + y, 0) / (a.length - 1);
+      log(`   yer denetimi: önce ${m(r1.avg).toFixed(1)}, sonra ${m(r2.avg).toFixed(1)}`);
+      if (m(r2.avg) > m(r1.avg) + 1.0) {
+        base = later[0] - 0.4; al = await alignTexts(asr, w2, best.texts, heads, lang, null);
       }
     }
-    if (!best) { log(`3: ${ch[0][0].toFixed(1)}-${ch[ch.length - 1][1].toFixed(1)} sn: sözlerden hiçbir satır uymadı (söz yok, ${tried} deneme)`); continue; }
-    const r = await alignWindow(asr, null, best.bl, 'tr', null, win);
-    r.forEach((x, i) => { const t = snap(a + x.t, a + (x.words[1] ? x.words[1][1] : x.t + 0.6)); placed.push({ t, text: best.bl[i], fa: a + x.t, logp: x.logp, how: 'ek' }); });
-    log(`3: ${ch[0][0].toFixed(1)}-${ch[ch.length - 1][1].toFixed(1)} sn: "${best.bl.join(' / ')}" eklendi (${best.avg.toFixed(2)})`);
-    placed.sort((x, y) => x.t - y.t);
+    const how = best.s === p ? '' : best.s < p ? ' (tekrar)' : ` (${best.s - p} satır atlandı)`;
+    log(`${tc.toFixed(1)}-${end.toFixed(1)} sn${cx ? ' [' + cx + ']' : ''}: ${best.k} satır${how} [${best.avg.slice(0, best.k).map((x, i) => x.toFixed(1) + '/' + best.gain[i].toFixed(1)).join(' ')}]: ${best.texts.join(' / ')}`);
+    let lastT = tc, minT = ctx ? ctx.t + 1.0 : 0;
+    for (let i = 0; i < best.k; i++) {
+      const x = al.lines[i];
+      const t = snap(base + x.t, base + x.w0end, minT);
+      minT = t + 1.0;
+      const weak1 = best.k === 1 && (best.avg[0] < -1.0 || best.gain[0] < 3);
+      out.push([Math.round(t * 1000), best.texts[i], best.s + i, +(best.avg[i]).toFixed(2), 'h', best.s >= p, weak1]);
+      lastT = t;
+    }
+    if (best.s >= p) p = best.s + best.k; else p = Math.max(p, best.s + best.k);
+    ctx = { text: best.texts[best.k - 1], t: lastT };
+    const nt = lastT - 0.3;
+    tc = nt > tc + 2 ? nt : end;
+    if (tc >= end) ctx = null;
   }
-  // sıra ve en az aralık
-  placed.sort((x, y) => x.t - y.t);
-  const out = []; let last = -1;
-  for (const e of placed) { const t = Math.max(e.t, last + 0.4); last = t; out.push([Math.round(t * 1000), e.text, e.how, +e.logp.toFixed(2)]); }
-  return out;
+  out.sort((a, b) => a[0] - b[0]);
+  const fin = fillUnheard(out, L, FT, onsets, voiced, dur, nk, log);
+  return fin.map(o => [o[0], o[1], idx[o[2]], o[3], o[4]]);
+}
+
+/**
+ * Duyulmayan satırlar: Whisper'ın duyamadığı ama sözde sırası belli satırlar. Komşu duyulan satırlara göre
+ * söz dosyasındaki aralıklarıyla tahmin edilip en yakın vokal başlangıcına oturtulur; yalnızca vokal olan yere konur
+ * (müzik kısmına satır konmaz) ve hep komşularının arasında kalır.
+ * out: [ms, metin, L sırası, olasılık, 'h', sırada mı, zayıf tek satır mı]
+ */
+function fillUnheard(out, L, FT, onsets, voiced, dur, nk, log = () => { }) {
+  const n = L.length;
+  let H = out.slice();
+  const seqOf = () => H.filter(o => o[5]);
+  // a) Tek başına zayıf kabul edilmiş, öncekine göre beklenenden çok geç düşen satır: arada vokal varken
+  //    pencere o kısmı kaçırmış demektir; satır geri alınır ve aşağıda sırasıyla yeniden yerleştirilir.
+  {
+    const S = seqOf();
+    for (let i = 1; i < S.length; i++) {
+      const a = S[i - 1], b = S[i];
+      if (!b[6]) continue;
+      const exp = a[0] / 1000 + (FT[b[2]] - FT[a[2]]);
+      if (b[0] / 1000 - exp > 8 && voiced(a[0] / 1000 + 2, b[0] / 1000 - 1) > 0.6) {
+        log(`   geri alındı: ${b[1]} (${(b[0] / 1000).toFixed(1)} sn, beklenen ${exp.toFixed(1)})`);
+        H = H.filter(o => o !== b);
+      }
+    }
+  }
+  const S = seqOf();
+  const offAt = k => {   // k. sıradaki çapanın çevresindeki dosya kayması (medyan)
+    const near = S.slice(Math.max(0, k - 3), k + 1).concat(S.slice(k + 1, k + 3)).map(o => o[0] / 1000 - FT[o[2]]);
+    near.sort((x, y) => x - y); return near[near.length >> 1];
+  };
+  const taken = t => H.some(o => Math.abs(o[0] / 1000 - t) < 1.0);
+  const fills = [];
+  for (let k = 0; k < S.length; k++) {
+    const a = S[k], b = S[k + 1];
+    const from = a[2] + 1, to = b ? b[2] : n;
+    if (to <= from) continue;
+    const tA = a[0] / 1000, tB = b ? b[0] / 1000 : dur;
+    const off = offAt(k);
+    let last = tA;
+    for (let j = from; j < to; j++) {
+      let t = FT[j] + off;
+      const on = onsets.filter(o => Math.abs(o - t) <= 1.2 && o > last + 0.8 && o < tB - 0.8);
+      if (on.length) t = on.reduce((x, y) => Math.abs(y - t) < Math.abs(x - t) ? y : x);
+      if (!(t > last + 0.8 && t < tB - 0.8)) continue;
+      if (!on.length && voiced(t, t + 1) < 0.5) continue;
+      if (taken(t)) continue;
+      fills.push([Math.round(t * 1000), L[j], j, null, 'a', true, false]);
+      last = t;
+    }
+  }
+  if (fills.length) log(`   duyulmayan ${fills.length} satır arasına yerleştirildi: ${fills.map(f => f[1]).join(' / ')}`);
+  H.push(...fills);
+  H.sort((a, b) => a[0] - b[0]);
+  // b) Şarkı, sözün son bölümünün (nakaratın) tekrarıyla bitiyor ve son satır duyulamadıysa (ses kısılarak biter):
+  //    son duyulan satırdan sonraki ilk vokal başlangıcına sözün son satırı konur.
+  const z = H[H.length - 1];
+  if (z && n >= 2 && nk(z[1]) === nk(L[n - 2]) && nk(z[1]) !== nk(L[n - 1])) {
+    const on = onsets.find(o => o > z[0] / 1000 + 1.0 && o < dur - 0.3);
+    if (on != null) { H.push([Math.round(on * 1000), L[n - 1], n - 1, null, 'a', false, false]); log(`   son satır eklendi: ${L[n - 1]} ${on.toFixed(1)} sn`); }
+  }
+  H.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < H.length; i++) if (H[i][0] < H[i - 1][0] + 400) H[i][0] = H[i - 1][0] + 400;
+  return H;
 }
