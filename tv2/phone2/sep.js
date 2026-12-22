@@ -111,16 +111,17 @@ export function maskRunner(ort, session) {
  * 4 kanallı 16 bit WAV (müzik L/R, vokal L/R) ve 44.1 kHz tek kanal vokal. Tam uzunlukta Float32
  * ara diziler tutulmaz: her 512 çerçevelik bölüm bitince kesinleşen örnekler hemen yazılır.
  */
-export async function separateToWav(s16, runMask, onProgress = () => { }) {
-  const len = s16.length / 2;
+export async function separateToWav(s16, runMask, onProgress = () => { }, vocalOnly = false) {
+  // vocalOnly: yalnızca vokal (2 kanal). TV şarkının kendisine sahip; müziği "şarkı − vokal" diye kendisi çıkarır.
+  const len = s16.length / 2, CH = vocalOnly ? 2 : 4;
   const frames = Math.ceil((len + N) / HOP);
   const segments = Math.ceil(frames / T);
-  const wav = new ArrayBuffer(44 + len * 8), dv = new DataView(wav);
+  const wav = new ArrayBuffer(44 + len * CH * 2), dv = new DataView(wav);
   const w = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
-  w(0, 'RIFF'); dv.setUint32(4, 36 + len * 8, true); w(8, 'WAVEfmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
-  dv.setUint16(22, 4, true); dv.setUint32(24, RATE, true); dv.setUint32(28, RATE * 8, true); dv.setUint16(32, 8, true); dv.setUint16(34, 16, true);
-  w(36, 'data'); dv.setUint32(40, len * 8, true);
-  const out16 = new Int16Array(wav, 44, len * 4);
+  w(0, 'RIFF'); dv.setUint32(4, 36 + len * CH * 2, true); w(8, 'WAVEfmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
+  dv.setUint16(22, CH, true); dv.setUint32(24, RATE, true); dv.setUint32(28, RATE * CH * 2, true); dv.setUint16(32, CH * 2, true); dv.setUint16(34, 16, true);
+  w(36, 'data'); dv.setUint32(40, len * CH * 2, true);
+  const out16 = new Int16Array(wav, 44, len * CH);
   const voc = new Float32Array(len);
   const energy = new Float32Array(frames);
   const mag = new Float32Array(T * F * 2);
@@ -175,8 +176,9 @@ export async function separateToWav(s16, runMask, onProgress = () => { }) {
       const i = B + x - N;
       if (i < 0 || i >= len) continue;
       const oL = s16[2 * i] / 32768, oR = s16[2 * i + 1] / 32768, aL = olaL[x], aR = olaR[x];
-      const vL = oL - aL, vR = oR - aR, o = i * 4;
-      out16[o] = q(aL); out16[o + 1] = q(aR); out16[o + 2] = q(vL); out16[o + 3] = q(vR);
+      const vL = oL - aL, vR = oR - aR;
+      if (vocalOnly) { const o = i * 2; out16[o] = q(vL); out16[o + 1] = q(vR); }
+      else { const o = i * 4; out16[o] = q(aL); out16[o + 1] = q(aR); out16[o + 2] = q(vL); out16[o + 3] = q(vR); }
       voc[i] = (vL + vR) * 0.5;
     }
     olaL.copyWithin(0, done); olaL.fill(0, olaL.length - done);

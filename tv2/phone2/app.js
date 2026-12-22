@@ -23,9 +23,12 @@ const tv = () => { const st = window.ktv?.state?.(); return st ? { current: st.c
 let CID = ''; try { CID = localStorage.getItem('cid') || ''; } catch { }
 const PREP_NOTE = 'Şarkının vokali telefonda ayrılır, şarkı hemen TV sırasına girer; sözler ardından Whisper ile düzeltilir. Bu sırada Safari önde ve ekran açık kalmalı (başka uygulamaya geçince ya da ekran kilitlenince iş durur, geri dönünce sürer).';
 // TV box ilk açılışta gerekli dosyaları internetten indirir: bitene kadar haber ver
+// TV box neleri yapabiliyor (2.0.15: yalnızca vokal gönderme, şarkı arşivi)
+let tvCaps = {};
 async function pollAssets() {
   try {
     const st = await api('/api/pstate');
+    tvCaps = { vocalOnly: !!st.vocalOnly, library: !!st.library };
     const prep = $('prepNote');
     if (st.assetsTotal && st.assetsReady < st.assetsTotal) {
       prep.innerHTML = `<span class="bad">TV box gerekli dosyaları internetten indiriyor (${st.assetsReady}/${st.assetsTotal}).</span> Bu yalnızca ilk sefer olur; bitene kadar hazırlık yavaş başlayabilir.`;
@@ -37,7 +40,7 @@ async function pollAssets() {
 
 // Telefon sayfasının sürümü (her yüklemede bir artar; tv2/phone2/version.txt ile aynı): kumanda sayfasının en
 // altındaki "Sürüm 2.0.14" yazısının sonuna eklenir, sayfa her saniye yazıyı yenilese de eklenmiş kalır.
-const PAGE = 'S8';
+const PAGE = 'S9';
 {
   const v = $('ver');
   if (v) {
@@ -191,6 +194,7 @@ async function runQueue() {
         if (phase === 'A') { await prepare(job); job.state = job.lyr?.found && job.lyr.lines?.length && !job.sameRec ? 'queued' : 'done'; if (job.state === 'done') { job.voc = null; prepDel(job.song.id); } }
         else { await refine(job); job.state = 'done'; prepDel(job.song.id); }
         job.tries = 0;
+        setTimeout(() => window.ktv?.libraryChanged?.(), 20000);   // TV şarkıyı arşive yazınca listede görünsün
       } catch (err) { fail(job, 'Olmadı: ' + err.message); console.error(err); }
       saveJobs();
     }
@@ -198,7 +202,7 @@ async function runQueue() {
 }
 
 // ---------------------------------------------------------------- işçiler
-function sepRun(pcm, rate, onProgress, save = null) {
+function sepRun(pcm, rate, onProgress, save = null, vocalOnly = false) {
   return new Promise((ok, no) => {
     const w = new Worker('/app/sepworker.js', { type: 'module' });
     w.onmessage = e => {
@@ -207,7 +211,7 @@ function sepRun(pcm, rate, onProgress, save = null) {
       else { w.terminate(); d.type === 'done' ? ok(d) : no(new Error(d.message)); }
     };
     w.onerror = e => { w.terminate(); no(new Error(e.message || 'ayırma işçisi açılamadı')); };
-    w.postMessage({ pcm, rate, save }, [pcm]);
+    w.postMessage({ pcm, rate, save, vocalOnly }, [pcm]);
   });
 }
 
@@ -279,6 +283,21 @@ async function prepare(job) {
   const s = job.song, t0 = performance.now();
   const qs = `id=${s.id}&title=${encodeURIComponent(s.title)}&channel=${encodeURIComponent(s.channel)}&duration=${s.duration || 0}&lid=${s.lid || 0}`;
   let lyricsP = null;
+  try { const st = await api('/api/pstate'); tvCaps = { vocalOnly: !!st.vocalOnly, library: !!st.library }; } catch { }
+
+  // şarkı TV box'taki arşivde: hemen hazır (indirme, vokal ayırma ve söz eşleştirme yeniden yapılmaz)
+  if (tvCaps.library) {
+    const h = await api('/api/library/has?id=' + encodeURIComponent(s.id)).catch(() => ({}));
+    if (h.has) {
+      const add = await api('/api/library/queue?' + new URLSearchParams({ id: s.id, singer: s.singer || '', mode: s.mode || 'end', force: 1, cid: CID }), { method: 'POST' });
+      job.lyr = null; job.sameRec = true; job.place = add.added;
+      const where = add.added === 0 ? 'TV\'de çalıyor' : `TV'de ${add.added}. sırada`;
+      show(job, `Hazır: ${where} · 📚 arşivden (vokal ayırma ve sözler daha önce yapılmıştı) · ${Math.round((performance.now() - t0) / 1000)} sn`, 1, 'ok');
+      await prepDel(s.id);
+      window.ktv?.refresh?.();
+      return;
+    }
+  }
 
   // 0. daha önce ayrılmış ses telefonda varsa (sayfa yarıda kapanmıştı) indirme ve ayırma atlanır
   let meta = await prepMeta(s.id), voc16 = null, wav = null;
@@ -309,8 +328,9 @@ async function prepare(job) {
     // 2. vokal ayırma (ayrı işçide; bitince bellek boşalır)
     show(job, 'Vokal ayrılıyor…', 0.2, 'dim', 'separate');
     await prepDel(s.id);
+    // TV 2.0.15+: yalnızca vokal gönderilir (TV müziği "şarkı − vokal" diye kendisi çıkarır: yarı boyut, yarı bellek)
     const sep = await sepRun(pcm, rate, d => show(job, d.stage === 'model' ? `Ayırma modeli TV'den geliyor (ilk sefer): %${Math.round(d.p * 100)}` : `Vokal ayrılıyor: %${Math.round(d.p * 100)}`, 0.2 + 0.18 * d.p),
-      { cache: PREP, key: new URL(pkey(s.id, 'wav'), location.href).href });
+      { cache: PREP, key: new URL(pkey(s.id, 'wav'), location.href).href }, tvCaps.vocalOnly);
     voc16 = sep.voc16; wav = sep.saved ? null : sep.wav;
     meta = { songMs: sep.songMs, energy: Array.from(sep.energy, x => +x.toPrecision(4)), sepInfo: `ayırma ${(sep.sepMs / 1000).toFixed(1)} sn (${sep.device === 'webgpu' ? 'ekran kartı' : 'işlemci'})`, uploaded: false, added: false };
     // telefona yaz: sayfa kapanırsa buradan sürer (gönderilecek ses işçi tarafından zaten diske yazıldı)
@@ -357,14 +377,22 @@ async function prepare(job) {
     job.totalA = meta.totalA || Math.round((performance.now() - t0) / 1000);
     return;
   }
-  const add = await api('/api/prepared/add', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      id: s.id, title: s.title, channel: s.channel, duration: s.duration || 0, singer: s.singer || '', mode: s.mode || 'end', cid: CID, lid: s.lid || 0,
-      rate: 44100, songMs: meta.songMs, artist: lyr.artist || '', track: lyr.track || '', lines,
-      energy: meta.energy
-    })
+  const addBody = JSON.stringify({
+    id: s.id, title: s.title, channel: s.channel, duration: s.duration || 0, singer: s.singer || '', mode: s.mode || 'end', cid: CID, lid: s.lid || 0,
+    rate: 44100, songMs: meta.songMs, artist: lyr.artist || '', track: lyr.track || '', lines,
+    energy: meta.energy, debug: job.debug ? JSON.stringify(job.debug) : ''
   });
+  const addReq = () => api('/api/prepared/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: addBody });
+  let add;
+  try { add = await addReq(); }
+  catch (err) {
+    // yalnızca vokal gönderildi ama TV şarkının kendisini silmiş (arada başka şarkılar indirildi): yeniden indirip dener
+    if (!/bulunamadı/.test(err.message)) throw err;
+    show(job, 'TV box şarkıyı yeniden indiriyor…', 0.46, 'dim', 'fetch');
+    await api('/api/fetch?' + qs, { method: 'POST' });
+    for (;;) { const st = await api('/api/fetch?id=' + s.id); if (st.state === 'done') break; if (st.state === 'error') throw new Error('TV indiremedi: ' + st.message); await sleep(700); }
+    add = await addReq();
+  }
   job.place = add.place;
   job.sameRec = !!res;     // sözler zaten Whisper'la yerleşti: sonradan iyileştirme gerekmez
   job.totalA = Math.round((performance.now() - t0) / 1000);
@@ -451,7 +479,7 @@ async function refine(job) {
   }
   const add = await api('/api/prepared/add', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: s.id, linesOnly: true, artist: lyr.artist || '', track: lyr.track || '', lines: res.lines })
+    body: JSON.stringify({ id: s.id, linesOnly: true, artist: lyr.artist || '', track: lyr.track || '', lines: res.lines, debug: job.debug ? JSON.stringify(job.debug) : '' })
   });
   const where = add.place === 0 ? 'TV\'de çalıyor' : add.place > 0 ? `TV'de ${add.place}. sırada` : 'TV\'de çalındı';
   show(job, `Hazır: ${where} · ${res.info} · ${job.sepInfo} · sıraya girme ${job.totalA} sn`, 1, 'ok');

@@ -46,7 +46,7 @@ function to16k(x) {
 }
 
 onmessage = async e => {
-  let { pcm, rate, save } = e.data;
+  let { pcm, rate, save, vocalOnly } = e.data;
   e.data.pcm = null;
   try {
     const t0 = performance.now();
@@ -68,7 +68,9 @@ onmessage = async e => {
     if (self.navigator.gpu) { try { sess = await ort.InferenceSession.create(bytes, { executionProviders: ['webgpu'] }); } catch (err) { sess = null; } }
     if (!sess) { device = 'wasm'; sess = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] }); }
     const t1 = performance.now();
-    const res = await separateToWav(s16, maskRunner(ort, sess), p => postMessage({ type: 'progress', stage: 'separate', p }));
+    // yalnızca vokal: TV'nin şarkısıyla örnek örnek aynı hizada olmalı (44.1 kHz geldiyse; çevrilen sesle olmaz)
+    const vOnly = !!vocalOnly && rate === RATE;
+    const res = await separateToWav(s16, maskRunner(ort, sess), p => postMessage({ type: 'progress', stage: 'separate', p }), vOnly);
     try { await sess.release(); } catch { }
     s16 = null;
     const sepMs = performance.now() - t1;
@@ -78,7 +80,7 @@ onmessage = async e => {
     // bu işçi kapanınca bellekten tamamen çıkar (sayfa ekran kilitlenince iOS tarafından daha zor kapatılır)
     let saved = false;
     if (save) { try { const c = await caches.open(save.cache); await c.put(save.key, new Response(res.wav)); saved = true; res.wav = null; } catch { } }
-    postMessage({ type: 'done', wav: saved ? null : res.wav, saved, voc16, energy: res.energy, songMs: Math.round(frames / rate * 1000), device, sepMs, totalMs: performance.now() - t0 },
+    postMessage({ type: 'done', wav: saved ? null : res.wav, saved, vocalOnly: vOnly, voc16, energy: res.energy, songMs: Math.round(frames / rate * 1000), device, sepMs, totalMs: performance.now() - t0 },
       saved ? [voc16.buffer, res.energy.buffer] : [res.wav, voc16.buffer, res.energy.buffer]);
   } catch (err) {
     postMessage({ type: 'error', message: String(err && err.message || err) });
