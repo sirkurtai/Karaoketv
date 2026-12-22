@@ -3,7 +3,7 @@
 // Hazırlık: TV box sesi indirip çözer → telefon vokali ayırır (Spleeter, ekran kartı) →
 // Whisper söylenen kelimeleri okur → satırlar şarkıcının cümle başlarına oturtulur →
 // 4 kanallı ses (müzik + vokal) ve satır zamanları TV'ye gider.
-import { alignLines, phraseOnsets, snapLines, regions } from './sync.js';
+import { phraseOnsets, regions } from './sync.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -35,6 +35,18 @@ async function pollAssets() {
   } catch { setTimeout(pollAssets, 10000); }
 }
 
+// Telefon sayfasının sürümü (her yüklemede bir artar; tv2/phone2/version.txt ile aynı): kumanda sayfasının en
+// altındaki "Sürüm 2.0.14" yazısının sonuna eklenir, sayfa her saniye yazıyı yenilese de eklenmiş kalır.
+const PAGE = 'S8';
+{
+  const v = $('ver');
+  if (v) {
+    const tag = () => { const t = v.textContent || ''; if (t && !t.endsWith(' ' + PAGE)) v.textContent = t + ' ' + PAGE; };
+    new MutationObserver(tag).observe(v, { childList: true, characterData: true, subtree: true });
+    tag();
+  }
+}
+
 // Kumandadaki ekleme düğmeleri buraya gelir
 window.ktvPrep = (song, mode = 'end') => {
   const t = tv();
@@ -49,23 +61,44 @@ window.ktvPrep = (song, mode = 'end') => {
 
 // ---------------------------------------------------------------- hazırlık sırası
 const jobs = [];
-// Sayfa çökse (Safari belleği doldurunca sayfayı yeniden açar) bekleyen işler kaybolmasın:
-// liste telefona yazılır, sayfa açılınca kaldığı yerden sürer. Aynı yerde iki kez çöken iş durdurulur.
+// Sayfa kapanıp açılsa da (ekran kilitlendi, Safari arka plana geçti, bellek doldu) işler kaybolmasın:
+// liste telefona yazılır, sayfa açılınca kaldığı yerden sürer. Yarıda kalan, durdurulan iş de listede kalır.
 const SAVE = 'ktv2-jobs';
 function saveJobs() {
-  try { localStorage.setItem(SAVE, JSON.stringify(jobs.filter(j => ['wait', 'run', 'queued', 'refine'].includes(j.state)).map(j => ({ song: j.song, tries: j.tries, stage: j.stage || '', state: j.state })))); } catch { }
+  try { localStorage.setItem(SAVE, JSON.stringify(jobs.filter(j => ['wait', 'run', 'queued', 'refine', 'error'].includes(j.state)).map(j => ({ song: j.song, tries: j.tries, stage: j.stage || '', state: j.state, msg: j.state === 'error' ? j.msg || '' : undefined })))); } catch { }
 }
 function addJob(song, tries = 0, note = '', state = 'wait') {
   const el = document.createElement('div'); el.className = 'item';
-  el.innerHTML = `<img src="${esc(song.thumb || ('https://i.ytimg.com/vi/' + song.id + '/mqdefault.jpg'))}" alt=""><div class="info"><div class="t">${esc(song.title)}</div><div class="s st">Bekliyor</div><div class="jbar"><i></i></div></div>`;
+  el.innerHTML = `<img src="${esc(song.thumb || ('https://i.ytimg.com/vi/' + song.id + '/mqdefault.jpg'))}" alt=""><div class="info"><div class="t">${esc(song.title)}</div><div class="s st">Bekliyor</div><div class="jbar"><i></i></div>` +
+    `<div class="jact hidden" style="display:flex;gap:8px;margin-top:8px"><button class="main" style="font-size:14px;padding:8px 12px">↻ Tekrar dene</button><button style="font-size:14px;padding:8px 12px">✕ Kaldır</button></div></div>`;
   $('jobs').prepend(el);
   $('prepCard').classList.remove('hidden');
   const job = { song, state, el, tries };
   jobs.push(job);
+  const [retry, drop] = el.querySelectorAll('.jact button');
+  retry.onclick = () => {
+    if (job.state !== 'error') return;
+    keepAwake(true);   // dokunuşun içinde: ekranı açık tutma izni
+    el.querySelector('.jact').classList.add('hidden');
+    job.state = 'wait'; job.tries = 0; job.msg = ''; show(job, 'Bekliyor', 0); saveJobs(); runQueue();
+  };
+  drop.onclick = () => {
+    if (job.state === 'run' || job.state === 'refine') return;
+    jobs.splice(jobs.indexOf(job), 1); el.remove(); prepDel(song.id); saveJobs();
+    if (!jobs.length) $('prepCard').classList.add('hidden');
+  };
   if (note) show(job, note);
   saveJobs();
   if (state === 'wait') runQueue();
   return job;
+}
+// iş durdu: sebebi yazılır, "Tekrar dene" ve "Kaldır" düğmeleri çıkar (ayrılmış ses telefonda kalır, tekrar
+// denenince baştan değil kaldığı yerden sürer)
+function fail(job, msg) {
+  job.state = 'error'; job.msg = msg;
+  show(job, msg, null, 'bad');
+  job.el.querySelector('.jact').classList.remove('hidden');
+  saveJobs();
 }
 function show(job, text, p = null, cls = 'dim', stage = null) {
   const st = job.el.querySelector('.st'); st.className = 's st ' + cls;
@@ -88,16 +121,41 @@ function show(job, text, p = null, cls = 'dim', stage = null) {
 }
 
 let running = false, wake = null, wakeFail = '';
-async function keepAwake(on) {
-  try {
-    if (on && !wake) {
-      if (!navigator.wakeLock) { wakeFail = 'bu tarayıcı ekranı açık tutamıyor'; return; }
-      wake = await navigator.wakeLock.request('screen'); wakeFail = '';
-      wake.addEventListener('release', () => { wake = null; });
-    }
-    if (!on && wake) { await wake.release(); wake = null; }
-  } catch (err) { wakeFail = 'ekran açık tutulamadı (' + (err && err.name || err) + ')'; }
+// Ekranı açık tutma (ekran kilitlenince iPhone sayfayı durdurur, bazen tamamen kapatır):
+// 1) tarayıcının kendi izni (Wake Lock); iPhone bunu bazen vermiyor (NotAllowedError) ya da yolda bırakıyor,
+// 2) bu yüzden ayrıca görünmeyen, sessiz, döngüde oynayan küçük bir video (iPhone'da ekranı açık tutmanın bilinen yolu).
+// İzin yalnızca bir dokunuşla alınabiliyorsa ekrana ilk dokunuşta yeniden istenir.
+const TINY_MP4 = 'data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAMxbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAB9AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAlt0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAB9AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAfQAAAAAAABAAAAAAHTbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAgABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABfm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAT5zdGJsAAAAtnN0c2QAAAAAAAAAAQAAAKZhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABFUxhdmM2MC4zMS4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAALGF2Y0MBQsAe/+EAFWdCwB7aewEQAAADABAAAAMAQPFi6gEABGjOPIAAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAAAKoAAACqAAAAAYc3R0cwAAAAAAAAABAAAABAAAIAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAABxzdHNjAAAAAAAAAAEAAAABAAAABAAAAAEAAAAkc3RzegAAAAAAAAAAAAAABAAAAo0AAAAJAAAACQAAAAkAAAAUc3RjbwAAAAAAAAABAAADYQAAAGJ1ZHRhAAAAWm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALWlsc3QAAAAlqXRvbwAAAB1kYXRhAAAAAQAAAABMYXZmNjAuMTYuMTAwAAAACGZyZWUAAAKwbWRhdAAAAncGBf//c9xF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjQgcjMxMDggMzFlMTlmOSAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjMgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0wIHJlZj0xIGRlYmxvY2s9MTowOjAgYW5hbHlzZT0weDE6MHgxIG1lPWhleCBzdWJtZT0yIHBzeT0xIHBzeV9yZD0xLjAwOjAuMDAgbWl4ZWRfcmVmPTAgbWVfcmFuZ2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0wIDh4OGRjdD0wIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PTAgdGhyZWFkcz0xIGxvb2thaGVhZF90aHJlYWRzPTEgc2xpY2VkX3RocmVhZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9MCBzdGl0Y2hhYmxlPTEgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTAgd2VpZ2h0cD0wIGtleWludD00IGtleWludF9taW49MSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQgcmM9Y3JmIG1idHJlZT0xIGNyZj0yMy4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02OSBxcHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAADmWIhAX///8PRQABPf+AAAAABUGaIBf1AAAABUGaQBf1AAAABUGaYBX1';
+let vid = null;
+function videoAwake(on) {
+  if (!on) { if (vid) vid.pause(); return Promise.resolve(true); }
+  if (!vid) {
+    vid = document.createElement('video');
+    vid.muted = true; vid.defaultMuted = true; vid.loop = true; vid.playsInline = true;
+    vid.setAttribute('muted', ''); vid.setAttribute('playsinline', ''); vid.setAttribute('aria-hidden', 'true');
+    vid.style.cssText = 'position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1';
+    vid.src = TINY_MP4;
+    document.body.appendChild(vid);
+  }
+  return vid.play().then(() => true, () => false);
 }
+async function keepAwake(on) {
+  if (!on) {
+    if (wake) { try { await wake.release(); } catch { } wake = null; }
+    videoAwake(false); wakeFail = ''; return;
+  }
+  let native = !!wake, why = '';
+  if (!wake && navigator.wakeLock && document.visibilityState === 'visible') {
+    try {
+      wake = await navigator.wakeLock.request('screen'); native = true;
+      wake.addEventListener('release', () => { wake = null; if (running && document.visibilityState === 'visible') keepAwake(true); });
+    } catch (err) { why = err && err.name || String(err); }
+  }
+  const v = await videoAwake(true);
+  wakeFail = native || v ? '' : 'ekran açık tutulamadı' + (why ? ` (${why})` : '') + ' — ekrana bir kez dokun';
+}
+// sayfa kendiliğinden açılıp iş kendiliğinden başladıysa izin ancak bir dokunuşla alınır
+document.addEventListener('pointerdown', () => { if (running && (!wake || !vid || vid.paused)) keepAwake(true); }, { capture: true, passive: true });
 // iPhone, Safari arka plana geçince (başka uygulama, ekran görüntüsü paylaşma…) sayfayı durdurur:
 // iş, Safari tekrar öne gelince kaldığı yerden sürer. Bunu ekranda söyle.
 let hiddenAt = 0;
@@ -127,19 +185,20 @@ async function runQueue() {
       }
       if (!job) break;
       job.state = phase === 'A' ? 'run' : 'refine';
-      if (phase === 'A') job.tries++;
+      job.tries++;
       job.t0 = performance.now(); job.away = ''; saveJobs();
       try {
-        if (phase === 'A') { await prepare(job); job.state = job.lyr?.found && !job.sameRec ? 'queued' : 'done'; if (job.state === 'done') job.voc = null; }
-        else { await refine(job); job.state = 'done'; }
-      } catch (err) { job.state = 'error'; show(job, 'Olmadı: ' + err.message, null, 'bad'); console.error(err); }
+        if (phase === 'A') { await prepare(job); job.state = job.lyr?.found && job.lyr.lines?.length && !job.sameRec ? 'queued' : 'done'; if (job.state === 'done') { job.voc = null; prepDel(job.song.id); } }
+        else { await refine(job); job.state = 'done'; prepDel(job.song.id); }
+        job.tries = 0;
+      } catch (err) { fail(job, 'Olmadı: ' + err.message); console.error(err); }
       saveJobs();
     }
   } finally { running = false; keepAwake(false); }
 }
 
 // ---------------------------------------------------------------- işçiler
-function sepRun(pcm, rate, onProgress) {
+function sepRun(pcm, rate, onProgress, save = null) {
   return new Promise((ok, no) => {
     const w = new Worker('/app/sepworker.js', { type: 'module' });
     w.onmessage = e => {
@@ -148,7 +207,7 @@ function sepRun(pcm, rate, onProgress) {
       else { w.terminate(); d.type === 'done' ? ok(d) : no(new Error(d.message)); }
     };
     w.onerror = e => { w.terminate(); no(new Error(e.message || 'ayırma işçisi açılamadı')); };
-    w.postMessage({ pcm, rate }, [pcm]);
+    w.postMessage({ pcm, rate, save }, [pcm]);
   });
 }
 
@@ -188,88 +247,138 @@ async function prefetchModels() {
 // ---------------------------------------------------------------- bir şarkının hazırlığı
 const looksTurkish = lines => /[ğışçöüĞİŞÇÖÜ]/.test(lines.map(l => l[1]).join(' ')) || !/\b(the|you|love|and|my|me|is)\b/i.test(lines.map(l => l[1]).join(' '));
 
+// ---------------------------------------------------------------- yarım kalan işin telefondaki kaydı
+// Ayrılmış ses telefona (tarayıcının diskine) yazılır. Sayfa kapanıp açılırsa (ekran kilitlendi, Safari arka
+// plana geçti) iş baştan değil kaldığı yerden sürer: TV'ye gönderme ya da sözlerin eşleştirilmesi.
+// TV'ye gönderilecek 100 MB'lık ses de bellekten değil diskteki bu kopyadan gönderilir.
+const PREP = 'ktv2-prep';
+const pkey = (id, k) => `/prep/${encodeURIComponent(id)}/${k}`;
+async function prepPut(id, k, body) { try { const c = await caches.open(PREP); await c.put(pkey(id, k), new Response(body)); return true; } catch { return false; } }
+async function prepGet(id, k) { try { const c = await caches.open(PREP); return (await c.match(pkey(id, k))) || null; } catch { return null; } }
+async function prepDel(id, only = null) {
+  try {
+    const c = await caches.open(PREP), pre = `/prep/${encodeURIComponent(id)}/`;
+    for (const r of await c.keys()) { const p = new URL(r.url).pathname; if (p.startsWith(pre) && (!only || p === pre + only)) await c.delete(r); }
+  } catch { }
+}
+async function prepMeta(id) { const r = await prepGet(id, 'meta'); return r ? r.json().catch(() => null) : null; }
+const putMeta = (id, m) => prepPut(id, 'meta', JSON.stringify(m));
+
+function upload(job, id, body) {
+  return new Promise((ok, no) => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', '/api/prepared/upload?id=' + id);
+    x.upload.onprogress = e => show(job, `Ses TV'ye gönderiliyor: %${Math.round(100 * e.loaded / (e.total || 1))}`, 0.4 + 0.05 * e.loaded / (e.total || 1), 'dim', 'upload');
+    x.onload = () => x.status === 200 ? ok() : no(new Error('gönderilemedi ' + x.status));
+    x.onerror = () => no(new Error('ses TV\'ye gönderilemedi (bağlantı koptu)'));
+    x.send(body);
+  });
+}
+
 async function prepare(job) {
   const s = job.song, t0 = performance.now();
   const qs = `id=${s.id}&title=${encodeURIComponent(s.title)}&channel=${encodeURIComponent(s.channel)}&duration=${s.duration || 0}&lid=${s.lid || 0}`;
+  let lyricsP = null;
 
-  // 1. TV box sesi indirir ve çözer; sözler aynı anda aranır
-  show(job, 'TV box şarkıyı indiriyor…', 0, 'dim', 'fetch');
-  await api('/api/fetch?' + qs, { method: 'POST' });
-  const lyricsP = api('/api/plyrics?' + qs).catch(() => ({ found: false }));
-  for (;;) {
-    const st = await api('/api/fetch?id=' + s.id);
-    if (st.state === 'done') break;
-    if (st.state === 'error') throw new Error('TV indiremedi: ' + st.message);
-    show(job, st.state === 'decode' ? 'TV box sesi çözüyor…' : `TV box şarkıyı indiriyor: %${st.progress}`, st.state === 'decode' ? 0.15 : st.progress / 100 * 0.15);
-    await sleep(700);
+  // 0. daha önce ayrılmış ses telefonda varsa (sayfa yarıda kapanmıştı) indirme ve ayırma atlanır
+  let meta = await prepMeta(s.id), voc16 = null, wav = null;
+  if (meta) {
+    const vr = await prepGet(s.id, 'voc');
+    if (vr && (meta.uploaded || await prepGet(s.id, 'wav'))) {
+      voc16 = new Float32Array(await vr.arrayBuffer());
+      show(job, 'Daha önce ayrılan ses telefonda bulundu, kaldığı yerden sürüyor…', 0.4, 'dim', 'resume');
+    } else meta = null;
   }
-  const r = await fetch('/api/audio?id=' + s.id, { cache: 'no-store' });
-  if (!r.ok) throw new Error('ses alınamadı ' + r.status);
-  const rate = +r.headers.get('X-Rate') || 44100;
-  const pcm = await r.arrayBuffer();
+  if (!meta) {
+    // 1. TV box sesi indirir ve çözer; sözler aynı anda aranır
+    show(job, 'TV box şarkıyı indiriyor…', 0, 'dim', 'fetch');
+    await api('/api/fetch?' + qs, { method: 'POST' });
+    lyricsP = api('/api/plyrics?' + qs).catch(() => ({ found: false }));
+    for (;;) {
+      const st = await api('/api/fetch?id=' + s.id);
+      if (st.state === 'done') break;
+      if (st.state === 'error') throw new Error('TV indiremedi: ' + st.message);
+      show(job, st.state === 'decode' ? 'TV box sesi çözüyor…' : `TV box şarkıyı indiriyor: %${st.progress}`, st.state === 'decode' ? 0.15 : st.progress / 100 * 0.15);
+      await sleep(700);
+    }
+    const r = await fetch('/api/audio?id=' + s.id, { cache: 'no-store' });
+    if (!r.ok) throw new Error('ses alınamadı ' + r.status);
+    const rate = +r.headers.get('X-Rate') || 44100;
+    const pcm = await r.arrayBuffer();
 
-  // 2. vokal ayırma (ayrı işçide; bitince bellek boşalır)
-  show(job, 'Vokal ayrılıyor…', 0.2, 'dim', 'separate');
-  const sep = await sepRun(pcm, rate, d => show(job, d.stage === 'model' ? `Ayırma modeli TV'den geliyor (ilk sefer): %${Math.round(d.p * 100)}` : `Vokal ayrılıyor: %${Math.round(d.p * 100)}`, 0.2 + 0.18 * d.p));
-  const tSep = sep.sepMs;
+    // 2. vokal ayırma (ayrı işçide; bitince bellek boşalır)
+    show(job, 'Vokal ayrılıyor…', 0.2, 'dim', 'separate');
+    await prepDel(s.id);
+    const sep = await sepRun(pcm, rate, d => show(job, d.stage === 'model' ? `Ayırma modeli TV'den geliyor (ilk sefer): %${Math.round(d.p * 100)}` : `Vokal ayrılıyor: %${Math.round(d.p * 100)}`, 0.2 + 0.18 * d.p),
+      { cache: PREP, key: new URL(pkey(s.id, 'wav'), location.href).href });
+    voc16 = sep.voc16; wav = sep.saved ? null : sep.wav;
+    meta = { songMs: sep.songMs, energy: Array.from(sep.energy, x => +x.toPrecision(4)), sepInfo: `ayırma ${(sep.sepMs / 1000).toFixed(1)} sn (${sep.device === 'webgpu' ? 'ekran kartı' : 'işlemci'})`, uploaded: false, added: false };
+    // telefona yaz: sayfa kapanırsa buradan sürer (gönderilecek ses işçi tarafından zaten diske yazıldı)
+    // yer yoksa kayıtsız sürer (sayfa kapanırsa baştan başlar)
+    if (sep.saved) { if (!(await prepPut(s.id, 'voc', voc16) && await putMeta(s.id, meta))) await prepDel(s.id, 'meta'); }
+  }
+  if (!lyricsP) lyricsP = api('/api/plyrics?' + qs).catch(() => ({ found: false }));
 
-  // 3. sesi hemen TV'ye gönder ve telefondan bırak (Whisper'a bellek kalsın)
-  await new Promise((ok, no) => {
-    const x = new XMLHttpRequest();
-    x.open('PUT', '/api/prepared/upload?id=' + s.id);
-    x.upload.onprogress = e => show(job, `Ses TV'ye gönderiliyor: %${Math.round(100 * e.loaded / (e.total || 1))}`, 0.4 + 0.05 * e.loaded / (e.total || 1), 'dim', 'upload');
-    x.onload = () => x.status === 200 ? ok() : no(new Error('gönderilemedi ' + x.status));
-    x.onerror = () => no(new Error('gönderilemedi (bağlantı)'));
-    x.send(new Blob([sep.wav], { type: 'audio/wav' }));
-  });
-  sep.wav = null;
+  // 3. sesi TV'ye gönder: diskteki kopyadan (bellekteki 100 MB bırakılır); kayıt yoksa bellekten, kopyasız
+  if (!meta.uploaded) {
+    let body = wav;
+    if (!body) { const wr = await prepGet(s.id, 'wav'); if (wr) body = await wr.blob(); }
+    if (!body) throw new Error('ayrılan ses bulunamadı');
+    show(job, 'Ses TV\'ye gönderiliyor…', 0.4, 'dim', 'upload');
+    await upload(job, s.id, body);
+    body = null; wav = null;
+    meta.uploaded = true; await putMeta(s.id, meta); await prepDel(s.id, 'wav');
+  }
 
-  // 4. sözler: önce dosyadaki zamanlar, şarkıcının cümle başlarına oturtularak (Whisper'sız, hemen)
+  // 4. sözler
   const lyr = await lyricsP;
-  job.lyr = lyr; job.voc = sep.voc16; job.energy = sep.energy; job.songMs = sep.songMs; job.sepInfo = `ayırma ${(tSep / 1000).toFixed(1)} sn (${sep.device === 'webgpu' ? 'ekran kartı' : 'işlemci'})`;
-  let lines = [];
+  job.lyr = lyr; job.voc = voc16; job.songMs = meta.songMs; job.sepInfo = meta.sepInfo;
   if (lyr.found && lyr.lines?.length) {
     const { db } = regions(job.voc);
     job.db = db;
-    const { onsets } = phraseOnsets(db);
-    job.onsets = onsets;
-    const st = snapLines(lyr.lines, alignLines(lyr.lines.map(l => l[1]), []), onsets);
-    lines = lyr.lines.map((l, i) => [Math.max(0, Math.round((st[i] ?? l[0] / 1000) * 1000)), l[1]]);
+    job.onsets = phraseOnsets(db).onsets;
   }
   // TV boşsa ya da "▶ Şimdi" denildiyse şarkı eklenir eklenmez çalar: o zaman sözler Whisper'la
   // vokalle karşılaştırılmadan TV'ye gitmez (dosyanın zamanları kayda uymayabilir, ör. Sevdan Bir Ateş:
   // dosyada sözler 1:08'de, şarkıda vokal 0:35'te başlıyor). Sıradaki şarkılarda Whisper sonradan çalışır.
   const t = tv();
-  job.firstWhisper = lyr.found && lyr.lines?.length && (s.mode === 'now' || (!t.current && !t.queue.length));
+  job.firstWhisper = !meta.added && lyr.found && lyr.lines?.length && (s.mode === 'now' || (!t.current && !t.queue.length));
   let res = null;
   if (job.firstWhisper) {
     res = await whisperLines(job, 'Şarkı hemen çalacak: sözler önce vokalle karşılaştırılıyor');
   }
   // Söz dosyasının kendi zamanları bu kayda uymayabilir: TV'ye yalnızca sesle eşleştirilmiş satırlar gider.
   // Sırada bekleyen şarkının satırları eşleştirme bitince gider (çalarken gelirse de hemen ekrana çıkar).
-  lines = res ? res.lines : [];
+  const lines = res ? res.lines : [];
+  if (meta.added && !res) {
+    // şarkı zaten TV sırasına girmişti (sayfa ondan sonra kapandı): yalnızca sözler kaldı
+    job.place = -2; job.sameRec = false;
+    show(job, `TV sırasında · sözler sesle eşleştirilecek · ${job.sepInfo}`, 0.5, 'ok', 'queued');
+    job.totalA = meta.totalA || Math.round((performance.now() - t0) / 1000);
+    return;
+  }
   const add = await api('/api/prepared/add', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       id: s.id, title: s.title, channel: s.channel, duration: s.duration || 0, singer: s.singer || '', mode: s.mode || 'end', cid: CID, lid: s.lid || 0,
-      rate: 44100, songMs: sep.songMs, artist: lyr.artist || '', track: lyr.track || '', lines,
-      energy: Array.from(sep.energy, x => +x.toPrecision(4))
+      rate: 44100, songMs: meta.songMs, artist: lyr.artist || '', track: lyr.track || '', lines,
+      energy: meta.energy
     })
   });
   job.place = add.place;
   job.sameRec = !!res;     // sözler zaten Whisper'la yerleşti: sonradan iyileştirme gerekmez
+  job.totalA = Math.round((performance.now() - t0) / 1000);
+  meta.added = true; meta.totalA = job.totalA; meta.lyr = lyr; await putMeta(s.id, meta);
   if (res) {
     const where = add.place === 0 ? 'TV\'de çalıyor' : `TV'de ${add.place}. sırada`;
-    show(job, `Hazır: ${where} · ${res.info} · ${job.sepInfo} · ${Math.round((performance.now() - t0) / 1000)} sn`, 1, 'ok');
-    job.totalA = Math.round((performance.now() - t0) / 1000); job.voc = null; job.db = null;
+    show(job, `Hazır: ${where} · ${res.info} · ${job.sepInfo} · ${job.totalA} sn`, 1, 'ok');
+    job.voc = null; job.db = null;
     window.ktv?.refresh?.();
     return;
   }
   const where = add.place === 0 ? 'TV\'de çalıyor' : `TV'de ${add.place}. sırada`;
-  if (lyr.found && lyr.lines?.length && !job.sameRec) show(job, `${where} · sözler sesle eşleştirilecek · ${job.sepInfo}`, 0.5, 'ok', 'queued');
-  else if (lyr.found) show(job, `Hazır: ${where} · sözler bu kaydın kendi zamanlarıyla · ${job.sepInfo} · ${Math.round((performance.now() - t0) / 1000)} sn`, 1, 'ok');
+  if (lyr.found && lyr.lines?.length) show(job, `${where} · sözler sesle eşleştirilecek · ${job.sepInfo}`, 0.5, 'ok', 'queued');
   else show(job, `Hazır: ${where} · söz bulunamadı (yalnızca müzik) · ${job.sepInfo}`, 1, 'ok');
-  job.totalA = Math.round((performance.now() - t0) / 1000);
   window.ktv?.refresh?.();
 }
 
@@ -327,7 +436,14 @@ async function whisperLines(job, title = 'Sözler vokalle eşleştiriliyor') {
 }
 
 async function refine(job) {
-  const s = job.song, lyr = job.lyr;
+  const s = job.song;
+  if (!job.lyr || !job.voc) {
+    // sayfa yeniden açılmıştı: ayrılmış vokal ve söz dosyası telefondaki kayıttan
+    const meta = await prepMeta(s.id), vr = meta && await prepGet(s.id, 'voc');
+    if (!meta || !vr || !meta.lyr) throw new Error('sözler eşleştirilemedi: sayfa yeniden açıldı ve ayrılmış ses telefonda bulunamadı');
+    job.lyr = meta.lyr; job.voc = new Float32Array(await vr.arrayBuffer()); job.sepInfo = meta.sepInfo; job.totalA = meta.totalA; job.onsets = null;
+  }
+  const lyr = job.lyr;
   const res = await whisperLines(job);
   if (!res) {
     show(job, `Hazır: ${job.place === 0 ? "TV'de çalıyor" : 'TV sırasında'} · sözler eklenemedi: kelime okuma bu telefonda çok yavaş (%${job.slowAt}'de 2 dakika ilerlemedi) · ${job.sepInfo}`, 1, 'ok');
@@ -343,19 +459,26 @@ async function refine(job) {
   window.ktv?.refresh?.();
 }
 
-// sayfa açılışı: çöken/yarım kalan işleri sürdür, modelleri boşta indir
+// sayfa açılışı: yarım kalan işleri sürdür, modelleri boşta indir
+const STAGE = { fetch: 'TV\'nin şarkıyı indirmesi', separate: 'vokal ayırma', save: 'sesi kaydetme', upload: 'sesi TV\'ye gönderme', resume: 'devam', 'asr-load': 'sözleri eşleştirme', 'asr-align': 'sözleri eşleştirme', queued: 'sözleri eşleştirme' };
 try {
   const saved = JSON.parse(localStorage.getItem(SAVE) || '[]');
+  let resume = false;
   for (const j of saved) {
-    if (j.state === 'queued' || j.state === 'refine') {
-      // şarkı zaten TV sırasında; yalnızca söz iyileştirmesi yarıda kaldı (ayrılmış vokal sayfayla gitti)
-      const job = addJob(j.song, j.tries, '', 'done');
-      show(job, "Hazır: TV sırasında · sözler ilk yerleştirmeyle kaldı (sayfa yeniden açıldığı için Whisper iyileştirmesi yapılmadı)", 1, 'ok'); saveJobs();
-    } else if (j.tries >= 2) {
-      const job = addJob(j.song, j.tries, '', 'error');
-      show(job, `Durduruldu: telefonun belleği yetmedi (iki kez "${j.stage}" adımında çöktü).`, null, 'bad'); saveJobs();
-    } else addJob(j.song, j.tries, 'Sayfa yeniden açıldı, kaldığı yerden sürüyor…');
+    if (j.state === 'error') fail(addJob(j.song, j.tries, '', 'error'), j.msg || 'Yarıda kaldı.');
+    else if (j.tries >= 3) {
+      fail(addJob(j.song, j.tries, '', 'error'), `Durduruldu: iş ${j.tries} kez yarıda kaldı (${STAGE[j.stage] || j.stage || 'hazırlık'} sırasında). Ekran kapandı ya da Safari arka plana geçti. Telefonun Otomatik Kilit'ini "Asla" yapıp Tekrar dene.`);
+    } else if (j.state === 'queued' || j.state === 'refine') {
+      // şarkı TV sırasında; sözler eşleştirilecek (ayrılmış vokal telefonda kayıtlı)
+      addJob(j.song, j.tries, 'Sayfa yeniden açıldı: sözler eşleştirilecek…', 'queued'); resume = true;
+    } else addJob(j.song, j.tries, 'Sayfa yeniden açıldı (ekran kapanmış ya da Safari arka plana geçmiş olabilir), kaldığı yerden sürüyor…');
   }
+  // listede olmayan şarkıların telefondaki kayıtları silinir
+  caches.open(PREP).then(async c => {
+    const keep = new Set(saved.map(j => `/prep/${encodeURIComponent(j.song.id)}/`));
+    for (const r of await c.keys()) { const p = new URL(r.url).pathname; if (![...keep].some(k => p.startsWith(k))) await c.delete(r); }
+  }).catch(() => { });
+  if (resume) runQueue();
 } catch { }
 setTimeout(prefetchModels, 1500);
 pollAssets();

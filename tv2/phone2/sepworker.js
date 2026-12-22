@@ -46,7 +46,7 @@ function to16k(x) {
 }
 
 onmessage = async e => {
-  let { pcm, rate } = e.data;
+  let { pcm, rate, save } = e.data;
   e.data.pcm = null;
   try {
     const t0 = performance.now();
@@ -74,8 +74,12 @@ onmessage = async e => {
     const sepMs = performance.now() - t1;
     const voc16 = to16k(res.voc);
     res.voc = null;
-    postMessage({ type: 'done', wav: res.wav, voc16, energy: res.energy, songMs: Math.round(frames / rate * 1000), device, sepMs, totalMs: performance.now() - t0 },
-      [res.wav, voc16.buffer, res.energy.buffer]);
+    // TV'ye gidecek ses (100 MB'a kadar) doğrudan telefonun diskine yazılır: sayfaya hiç gelmez,
+    // bu işçi kapanınca bellekten tamamen çıkar (sayfa ekran kilitlenince iOS tarafından daha zor kapatılır)
+    let saved = false;
+    if (save) { try { const c = await caches.open(save.cache); await c.put(save.key, new Response(res.wav)); saved = true; res.wav = null; } catch { } }
+    postMessage({ type: 'done', wav: saved ? null : res.wav, saved, voc16, energy: res.energy, songMs: Math.round(frames / rate * 1000), device, sepMs, totalMs: performance.now() - t0 },
+      saved ? [voc16.buffer, res.energy.buffer] : [res.wav, voc16.buffer, res.energy.buffer]);
   } catch (err) {
     postMessage({ type: 'error', message: String(err && err.message || err) });
   }
