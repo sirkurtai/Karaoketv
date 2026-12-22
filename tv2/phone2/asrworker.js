@@ -255,7 +255,9 @@ async function sequentialAlign(asr, voc, lines, db, onsets, log = () => { }, pro
   const GOOD = -2.5;
   // Satır sınıfı: G (iyi) / W (zayıf) / B (uymuyor). "kazanç" = sesle ve sessizlikle verilen olasılık farkı;
   // Whisper'ın sesi duymadan yalnızca önceki satırı kopyalayarak verdiği yüksek olasılıkları ayıklar.
-  const cls = (a, g) => (a >= GOOD && g >= 1.2) || (a >= -6 && g >= 3.5) ? 'G' : (a >= -5.5 || g >= 2) ? 'W' : 'B';
+  // C (kopya): olasılığı yüksek ama sessizlikle de aynı; Whisper sesi değil önceki satırı tekrarlıyor.
+  // Böyle satır iki iyi satırın arasında da kabul edilmez.
+  const cls = (a, g) => (a >= GOOD && g >= 1.2) || (a >= -6 && g >= 3.5) ? 'G' : (a >= -3 && g < 1.2) ? 'C' : (a >= -5.5 || g >= 2) ? 'W' : 'B';
   // kabul: iyi satırlar ve iki iyi satırın arasında kalan en çok 2 zayıf satır
   // (uzatılarak söylenen "Turnalar hey" gibi satırları Whisper iyi duyamaz ama sırası bellidir)
   // Sözün son satırları için (arkasında başka satır yok) sonda kalan zayıf ama sesle belirgin uyan satır da kabul edilir.
@@ -263,7 +265,7 @@ async function sequentialAlign(asr, voc, lines, db, onsets, log = () => { }, pro
     let k = 0, v = 0, w = 0, run = 0;
     for (let i = 0; i < cl.length; i++) {
       if (cl[i] === 'G') { k = i + 1; v += 1 + w; w = 0; run = 0; continue; }
-      if (i === 0 && cl[i] === 'B') break;
+      if (cl[i] === 'C' || (i === 0 && cl[i] === 'B')) break;
       if (++run > 2) break;
       w += cl[i] === 'W' ? 0.5 : 0.25;
     }
