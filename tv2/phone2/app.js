@@ -40,7 +40,7 @@ async function pollAssets() {
 
 // Telefon sayfasının sürümü (her yüklemede bir artar; tv2/phone2/version.txt ile aynı): kumanda sayfasının en
 // altındaki "Sürüm 2.0.14" yazısının sonuna eklenir, sayfa her saniye yazıyı yenilese de eklenmiş kalır.
-const PAGE = 'S9';
+const PAGE = 'S10';
 {
   const v = $('ver');
   if (v) {
@@ -195,7 +195,10 @@ async function runQueue() {
         else { await refine(job); job.state = 'done'; prepDel(job.song.id); }
         job.tries = 0;
         setTimeout(() => window.ktv?.libraryChanged?.(), 20000);   // TV şarkıyı arşive yazınca listede görünsün
-      } catch (err) { fail(job, 'Olmadı: ' + err.message); console.error(err); }
+      } catch (err) {
+        fail(job, 'Olmadı: ' + err.message); console.error(err);
+        if (phase === 'B') tellLyricsFailed(job, err.message);   // şarkı TV sırasında: sözsüz kaldığını bilsin
+      }
       saveJobs();
     }
   } finally { running = false; keepAwake(false); }
@@ -291,7 +294,7 @@ async function prepare(job) {
     if (h.has) {
       const add = await api('/api/library/queue?' + new URLSearchParams({ id: s.id, singer: s.singer || '', mode: s.mode || 'end', force: 1, cid: CID }), { method: 'POST' });
       job.lyr = null; job.sameRec = true; job.place = add.added;
-      const where = add.added === 0 ? 'TV\'de çalıyor' : `TV'de ${add.added}. sırada`;
+      const where = add.added === 0 ? 'TV\'de sırası geldi' : `TV'de ${add.added}. sırada`;
       show(job, `Hazır: ${where} · 📚 arşivden (vokal ayırma ve sözler daha önce yapılmıştı) · ${Math.round((performance.now() - t0) / 1000)} sn`, 1, 'ok');
       await prepDel(s.id);
       window.ktv?.refresh?.();
@@ -361,8 +364,9 @@ async function prepare(job) {
   // TV boşsa ya da "▶ Şimdi" denildiyse şarkı eklenir eklenmez çalar: o zaman sözler Whisper'la
   // vokalle karşılaştırılmadan TV'ye gitmez (dosyanın zamanları kayda uymayabilir, ör. Sevdan Bir Ateş:
   // dosyada sözler 1:08'de, şarkıda vokal 0:35'te başlıyor). Sıradaki şarkılarda Whisper sonradan çalışır.
-  const t = tv();
-  job.firstWhisper = !meta.added && lyr.found && lyr.lines?.length && (s.mode === 'now' || (!t.current && !t.queue.length));
+  // TV 2.0.16: hiçbir şarkı kendiliğinden çalmaz (yönetici ▶ Başlat'a basar, sözler bitmeden basamaz):
+  // şarkı hemen sıraya girer, sözler sonra eşleştirilir.
+  job.firstWhisper = false;
   let res = null;
   if (job.firstWhisper) {
     res = await whisperLines(job, 'Şarkı hemen çalacak: sözler önce vokalle karşılaştırılıyor');
@@ -380,6 +384,7 @@ async function prepare(job) {
   const addBody = JSON.stringify({
     id: s.id, title: s.title, channel: s.channel, duration: s.duration || 0, singer: s.singer || '', mode: s.mode || 'end', cid: CID, lid: s.lid || 0,
     rate: 44100, songMs: meta.songMs, artist: lyr.artist || '', track: lyr.track || '', lines,
+    lyricsPending: !!(lyr.found && lyr.lines?.length) && !res,
     energy: meta.energy, debug: job.debug ? JSON.stringify(job.debug) : ''
   });
   const addReq = () => api('/api/prepared/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: addBody });
@@ -398,13 +403,13 @@ async function prepare(job) {
   job.totalA = Math.round((performance.now() - t0) / 1000);
   meta.added = true; meta.totalA = job.totalA; meta.lyr = lyr; await putMeta(s.id, meta);
   if (res) {
-    const where = add.place === 0 ? 'TV\'de çalıyor' : `TV'de ${add.place}. sırada`;
+    const where = add.place === 0 ? 'TV\'de sırası geldi' : `TV'de ${add.place}. sırada`;
     show(job, `Hazır: ${where} · ${res.info} · ${job.sepInfo} · ${job.totalA} sn`, 1, 'ok');
     job.voc = null; job.db = null;
     window.ktv?.refresh?.();
     return;
   }
-  const where = add.place === 0 ? 'TV\'de çalıyor' : `TV'de ${add.place}. sırada`;
+  const where = add.place === 0 ? 'TV\'de sırası geldi' : `TV'de ${add.place}. sırada`;
   if (lyr.found && lyr.lines?.length) show(job, `${where} · sözler sesle eşleştirilecek · ${job.sepInfo}`, 0.5, 'ok', 'queued');
   else show(job, `Hazır: ${where} · söz bulunamadı (yalnızca müzik) · ${job.sepInfo}`, 1, 'ok');
   window.ktv?.refresh?.();
@@ -443,7 +448,7 @@ async function whisperLines(job, title = 'Sözler vokalle eşleştiriliyor') {
   let al;
   try {
     al = await Promise.race([asrAsk({ type: 'salign', voc: voc.slice(), lines: lyr.lines, onsets, db: Array.from(db), lang: langOf(lyr.lines) },
-      d => { if (d.frac != null && d.frac > lastFrac) { lastFrac = d.frac; active = 0; show(job, `${title}: %${Math.round(100 * d.frac)}`, 0.55 + 0.44 * d.frac); } }), slow]);
+      d => { if (d.frac != null && d.frac > lastFrac) { lastFrac = d.frac; active = 0; show(job, `${title}: %${Math.round(100 * d.frac)}`, 0.55 + 0.44 * d.frac); tellProgress(job, d.frac); } }), slow]);
   } catch (err) {
     clearInterval(guard); asrReset();
     if (err.message === 'slow') { job.slowAt = Math.round(100 * lastFrac); return null; }
@@ -463,6 +468,20 @@ async function whisperLines(job, title = 'Sözler vokalle eşleştiriliyor') {
   return { lines, info };
 }
 
+// Sözler eşleşirken TV'ye ne kadarının bittiği söylenir (TV'de ve telefonlarda "Sözler hazırlanıyor %86")
+function tellProgress(job, frac) {
+  const now = Date.now();
+  if (now - (job.toldAt || 0) < 4000) return;
+  job.toldAt = now;
+  api('/api/prepared/add', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: job.song.id, progressOnly: true, p: Math.round(100 * frac) }) }).catch(() => {});
+}
+// Sözler eşleştirilemedi: TV şarkıyı sonsuza dek beklemesin (yönetici "sözsüz başlatılsın mı?" diye sorulur)
+function tellLyricsFailed(job, why) {
+  return api('/api/prepared/add', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: job.song.id, linesOnly: true, failed: true, why, lines: [] }) }).catch(() => {});
+}
+
 async function refine(job) {
   const s = job.song;
   if (!job.lyr || !job.voc) {
@@ -474,14 +493,15 @@ async function refine(job) {
   const lyr = job.lyr;
   const res = await whisperLines(job);
   if (!res) {
-    show(job, `Hazır: ${job.place === 0 ? "TV'de çalıyor" : 'TV sırasında'} · sözler eklenemedi: kelime okuma bu telefonda çok yavaş (%${job.slowAt}'de 2 dakika ilerlemedi) · ${job.sepInfo}`, 1, 'ok');
+    await tellLyricsFailed(job, 'yavaş');
+    show(job, `Hazır: ${job.place === 0 ? "TV'de sırası geldi" : 'TV sırasında'} · sözler eklenemedi: kelime okuma bu telefonda çok yavaş (%${job.slowAt}'de 2 dakika ilerlemedi) · ${job.sepInfo}`, 1, 'ok');
     job.voc = null; return;
   }
   const add = await api('/api/prepared/add', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id: s.id, linesOnly: true, artist: lyr.artist || '', track: lyr.track || '', lines: res.lines, debug: job.debug ? JSON.stringify(job.debug) : '' })
   });
-  const where = add.place === 0 ? 'TV\'de çalıyor' : add.place > 0 ? `TV'de ${add.place}. sırada` : 'TV\'de çalındı';
+  const where = add.place === 0 ? 'TV\'de sırası geldi' : add.place > 0 ? `TV'de ${add.place}. sırada` : 'TV\'de çalındı';
   show(job, `Hazır: ${where} · ${res.info} · ${job.sepInfo} · sıraya girme ${job.totalA} sn`, 1, 'ok');
   job.voc = null; job.db = null;
   window.ktv?.refresh?.();

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="tr" data-api="7">
+<html lang="tr" data-api="8">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -32,6 +32,11 @@
   button { border:0; border-radius:12px; background:var(--card2); color:var(--text); font-size:16px; padding:12px 6px; font-weight:600; }
   button:active { transform:scale(.96); opacity:.85; }
   button.main { background:linear-gradient(180deg,#ffd84a,#ff9d00); color:#1a1000; }
+  button.go { font-size:19px; padding:16px 10px; }
+  button.go:disabled { opacity:.55; }
+  #cueBox { background:var(--card2); border-radius:14px; padding:12px; margin:10px 0; text-align:center; }
+  #cueInfo { font-size:15px; margin:0 0 10px; }
+  #cueInfo.ok { color:#4CD98A; font-weight:700; }
   button.pink { background:linear-gradient(180deg,#5ff0ff,#10b8e0); color:#02121a; }
   .lbl { color:var(--muted); font-size:13px; display:flex; align-items:center; justify-content:center; min-width:62px; }
   .pv { font-weight:700; color:var(--acc); }
@@ -165,6 +170,12 @@
   <div class="bar"><div id="prog"></div></div>
   <div class="times"><span id="pos">0:00</span><span id="dur">0:00</span></div>
   <div class="lockmsg hidden" id="lockMsg"></div>
+  <div class="hidden" id="cueBox">
+    <div id="cueInfo"></div>
+    <div class="row hidden" id="startRow" style="margin:0 0 8px"><button class="main go" id="startBtn" onclick="startSong()">▶ Başlat</button></div>
+    <div class="row hidden" id="readyRow" style="margin:0 0 8px"><button class="main go" id="readyBtn" onclick="singerReady()">🎤 Hazırım</button></div>
+    <div class="row hidden" id="cueSkip" style="margin:0"><button class="pink" onclick="cmd('next')">⏭ Bu şarkıyı geç</button></div>
+  </div>
   <div class="hidden" id="kOffer" style="background:var(--card2);border-radius:14px;padding:12px;margin:10px 0;text-align:center">
     <div style="font-size:14px">🎬 Bu şarkının <b>karaoke videosu</b> bulundu: sözler videonun içinde, zamanlaması kusursuz.</div>
     <div class="info" id="kOfferTitle" style="margin:6px 0"></div>
@@ -288,6 +299,7 @@
     <div class="info" style="text-align:left;margin:0 0 8px">Telefonda hazırlanan şarkılar TV box'ta saklanır. Buradan ekleyince hemen sıraya girer; vokal ayırma ve söz eşleştirme yeniden yapılmaz. Şarkıyı çalıp sözlere bak: doğruysa <b>✓ Senkron doğru</b>, yanlışsa <b>⚠ Sorun var</b> (rapor iner, Claude'a gönder).</div>
     <input type="search" id="libQ" placeholder="Arşivde ara…" autocomplete="off" style="width:100%;margin-bottom:8px">
     <div id="lib"><div class="spin">Yükleniyor…</div></div>
+    <div class="info hidden" id="space" style="text-align:left;margin:12px 0 0;font-size:12px"></div>
   </div>
 </div>
 
@@ -405,7 +417,7 @@ function render(s) {
   document.querySelectorAll('.onlyAdmin').forEach(e => e.classList.toggle('hidden', !me.admin));
   const cur = s.current;
   $('nowTitle').textContent = cur ? cur.title : 'Şu an çalan yok';
-  const statusTxt = { preparing:'Vokalsiz hazırlanıyor' + (s.waitMs > 0 ? ' — ~' + fmt(s.waitMs) + ' sonra başlıyor' : '…'), loading:'Yükleniyor…', paused:'Duraklatıldı', error:'Hata — sonrakine geçiliyor', playing:'Çalıyor', idle:'' }[s.status] || '';
+  const statusTxt = { preparing: s.unpacking ? 'Arşivden açılıyor…' : 'Vokalsiz hazırlanıyor' + (s.waitMs > 0 ? ' — ~' + fmt(s.waitMs) + ' hazır' : '…'), cued:'Başlatılmayı bekliyor', starting:'Başlıyor…', loading:'Yükleniyor…', paused:'Duraklatıldı', error:'Hata — sonrakine geçiliyor', playing:'Çalıyor', idle:'' }[s.status] || '';
   $('nowSub').textContent = cur ? ((cur.singer ? '🎤 ' + cur.singer + ' • ' : '') + statusTxt) : 'Aşağıdan şarkı ara ve ekle';
   $('nowWho').classList.toggle('hidden', !(cur && me.canControl));
   if (cur) { if ($('nowImg').dataset.id !== cur.id) { $('nowImg').src = cur.thumb; $('nowImg').dataset.id = cur.id; } $('nowImg').style.visibility = 'visible'; }
@@ -417,6 +429,7 @@ function render(s) {
   $('lyrBtn').textContent = s.lyricsOn ? '📝 Söz açık' : '📝 Söz kapalı';
   $('lyrBtn').classList.toggle('main', !!s.lyricsOn);
   $('offs').textContent = (s.lyricsOffset > 0 ? '+' : '') + (s.lyricsOffset / 1000).toFixed(1) + 's';
+  renderCue(s);
   renderLyrics(s);
   renderExtras(s);
   renderVideo(s);
@@ -427,7 +440,7 @@ function render(s) {
   $('dragHint').textContent = me.admin ? (n > 1 ? 'Yerini değiştirmek için şarkıya basılı tut ve sürükle' : '')
     : (mineCount > 1 ? 'Kendi şarkılarının sırasını basılı tutup sürükleyerek değiştirebilirsin' : '');
   if (drag) return;                       // never redraw under the finger
-  const key = JSON.stringify(s.queue.map(q => [q.id, q.mine, q.singer])) + me.admin;
+  const key = JSON.stringify(s.queue.map(q => [q.id, q.mine, q.singer, q.lyr, q.lp])) + me.admin;
   if (key === queueKey) return;
   queueKey = key;
   $('queue').innerHTML = n === 0 ? '<div class="empty">Sıra boş</div>' : s.queue.map((q, i) => {
@@ -437,13 +450,63 @@ function render(s) {
       ${can && (me.admin ? n > 1 : mineCount > 1) ? '<span class="grip">≡</span>' : ''}
       <img src="${esc(q.thumb)}" loading="lazy" alt="" draggable="false">
       <div class="info"><div class="t">${i+1}. ${esc(q.title)}${q.mine ? '<span class="tag me">senin</span>' : ''}</div>
-        <div class="s">${can ? `<button class="who" onclick="pickSinger(${i},'${esc(q.id)}')">🎤 ${q.singer ? esc(q.singer) : 'Söyleyen seç'}</button> • ` : (q.singer ? '🎤 ' + esc(q.singer) + ' • ' : '')}${esc(fmtSec(q.duration))}</div></div>
+        <div class="s">${can ? `<button class="who" onclick="pickSinger(${i},'${esc(q.id)}')">🎤 ${q.singer ? esc(q.singer) : 'Söyleyen seç'}</button> • ` : (q.singer ? '🎤 ' + esc(q.singer) + ' • ' : '')}${esc(fmtSec(q.duration))}${q.lyr === 'pending' ? ' • ⏳ sözler hazırlanıyor' + (q.lp ? ' %' + q.lp : '') : ''}</div></div>
       ${can ? `<div class="qbtn">
         ${me.admin && i > 0 ? `<button onclick="cmd('top',${i},{id:'${esc(q.id)}'})">⤒</button>` : ''}
         <button onclick="cmd('remove',${i})">✕</button>
       </div>` : ''}
     </div>`;
   }).join('');
+}
+
+// ---- the song on the TV waits: the manager starts it, the singer says "Hazırım" ----
+const sameName = (a, b) => !!a && !!b && a.trim().toLocaleLowerCase('tr') === b.trim().toLocaleLowerCase('tr');
+function renderCue(s) {
+  const cur = s.current, me = s.me || {};
+  const cued = !!cur && !!s.cued;
+  $('cueBox').classList.toggle('hidden', !cued);
+  document.querySelector('.ctl').classList.toggle('hidden', cued);
+  if (!cued) return;
+  $('lockMsg').classList.add('hidden');          // the box below says who starts it
+  const pending = cur.lyr === 'pending';
+  const noLyr = cur.lyr === 'none' || cur.lyr === 'failed';
+  const notReady = s.status === 'preparing' || s.status === 'loading' || s.status === 'error';
+  const singer = cur.singer || '';
+  const mineToSing = !me.admin && (sameName(singer, singerName()) || (cur.mine && !singer));
+  let info, ok = false;
+  if (s.status === 'error') info = '⚠ ' + (s.message || 'Şarkı açılamadı');
+  else if (notReady) info = s.unpacking ? '⏳ Şarkı arşivden açılıyor…' : '⏳ Şarkı hazırlanıyor…';
+  else if (pending) info = '⏳ Sözler hazırlanıyor' + (cur.lp ? ' %' + cur.lp : '…') + ' — bitince başlatılabilir';
+  else if (s.singerReady) { info = '✓ ' + (singer ? singer + ' hazır' : 'Söyleyecek kişi hazır'); ok = true; }
+  else if (me.admin) info = singer ? '🎤 ' + singer + ' hazır olunca ▶ Başlat\'a bas' : 'Söyleyecek kişi hazır olunca ▶ Başlat\'a bas';
+  else if (mineToSing) info = 'Sıra sende! Hazır olunca 🎤 Hazırım\'a bas, yönetici başlatsın.';
+  else info = 'Şarkıyı yönetici başlatacak' + (singer ? ' • 🎤 ' + singer : '');
+  if (noLyr && !notReady) info += cur.lyr === 'failed' ? ' • sözler hazırlanamadı' : ' • bu şarkının sözü yok';
+  $('cueInfo').textContent = info;
+  $('cueInfo').classList.toggle('ok', ok);
+  // ▶ Başlat: only the manager; not before the sound and the lines are ready
+  $('startRow').classList.toggle('hidden', !me.admin);
+  const sb = $('startBtn');
+  sb.disabled = notReady || pending;
+  sb.textContent = pending ? '⏳ Sözler hazırlanıyor' + (cur.lp ? ' %' + cur.lp : '…') : notReady ? '⏳ Hazırlanıyor…' : noLyr ? '▶ Başlat (sözsüz)' : '▶ Başlat';
+  $('readyRow').classList.toggle('hidden', !mineToSing || !!s.singerReady);
+  $('cueSkip').classList.toggle('hidden', !me.admin);
+}
+async function startSong() {
+  const cur = state && state.current;
+  if (!cur) return;
+  const noLyr = cur.lyr === 'none' || cur.lyr === 'failed';
+  const ask = () => confirm((cur.lyr === 'failed' ? 'Bu şarkının sözleri hazırlanamadı.' : 'Bu şarkının sözü bulunamadı.') + ' Sözsüz başlatılsın mı?');
+  if (noLyr && !ask()) return;
+  try { render(await api('/api/cmd', { c: 'start', v: noLyr ? 1 : 0, id: cur.id })); }
+  catch (e) {
+    if (e.message === 'nolyrics') { if (ask()) cmd('start', 1, { id: cur.id }); }
+    else toast(e.message && !/fetch|network|load/i.test(e.message) ? e.message : 'Bağlantı hatası', true);
+  }
+}
+async function singerReady() {
+  const cur = state && state.current;
+  if (cur && await cmd('ready', '', { id: cur.id })) toast('Yöneticiye "hazırım" dendi');
 }
 
 // ---- long press + drag to reorder the queue ----
@@ -527,7 +590,7 @@ function renderVideo(s) {
   if (tp) $('tapBtn').textContent = '👆 Şimdi başladı: “' + s.tapText + '”';
   const v = !!s.videoMode && !!s.current;
   const ko = s.karaokeOffer && s.current && !v && s.me && s.me.canControl;
-  $('kOffer').classList.toggle('hidden', !ko);
+  $('kOffer').classList.add('hidden');      // OKBA: no karaoke-video offer (every song is prepared on the phone)
   if (ko) $('kOfferTitle').textContent = s.karaokeOffer.title;
   const st = !!s.current && !v && !!s.staticMode && !s.offsetManual && s.verseCount > 0;
   $('verseRow').classList.add('hidden');
@@ -538,7 +601,7 @@ function renderVideo(s) {
   $('lyrRow').classList.toggle('hidden', v);
   $('syncInfo').classList.toggle('hidden', v);
   $('videoBtn').textContent = v ? '🎤 Videoyu kapat, sözleri ve vokal kaldırmayı kullan' : '🎬 Karaoke videosu olarak göster';
-  $('videoBtn').parentElement.classList.toggle('hidden', !s.current);
+  $('videoBtn').parentElement.classList.toggle('hidden', !s.current || !v);   // only to switch an old karaoke video off
   if (v) {
     $('videoInfo').textContent = '🎬 Karaoke videosu — sözler videodan, vokal kaldırma ve senkron gerekmiyor. ' +
       (!s.textAuto ? 'Görüntü orijinal hâliyle.' : s.textFound ? 'Yazı ekranın ortasına alındı' + (s.textShift ? ' (elle ' + (s.textShift > 0 ? '+' : '') + s.textShift + ')' : '') + '.' : 'Yazının yeri aranıyor…');
@@ -919,6 +982,11 @@ async function loadLib() {
     const u = j.usage || {};
     $('libUsage').textContent = libSongs.length ? `${libSongs.length} şarkı · ${fmtMB(u.bytes || 0)} · boş ${fmtMB(u.free || 0)}` : '';
     if (u.error) toast(u.error, true);
+    // where OKBA's room on the box goes
+    const sp = j.space;
+    $('space').classList.toggle('hidden', !sp);
+    if (sp) $('space').innerHTML = `<b>OKBA'nın TV box'ta kullandığı yer: ${fmtMB(sp.total)}</b> · kutuda boş ${fmtMB(sp.free)}<br>` +
+      sp.items.filter(x => x.bytes >= 1048576).map(x => `${esc(x.name)}: ${fmtMB(x.bytes)}`).join(' · ');
     renderLib();
   } catch (e) { $('lib').innerHTML = '<div class="empty">Arşiv açılamadı (TV uygulaması 2.0.15 ya da yenisi olmalı)</div>'; }
 }
