@@ -1346,7 +1346,7 @@ async function meRename() {
 const noLines = x => x && (x.lyr === 'none' || x.lyr === 'failed');
 const lyrBtn = x => noLines(x) ? `<div class="acts"><button class="main" onclick="findLyrics('${esc(x.id)}')">🔎 Söz ara</button></div>` : '';
 const lyrTxt = x => x.lyr === 'pending' ? ' • ⏳ sözler hazırlanıyor' + (x.lp ? ' %' + x.lp : '') : noLines(x) ? ' • <span style="color:#ffb08f">sözü yok</span>' : '';
-let mineKey = '';
+let mineKey = '', cueSeen = '';
 function renderMine(s) {
   const me = s.me || {};
   const user = !!me.registered && !me.admin;
@@ -1354,6 +1354,9 @@ function renderMine(s) {
   // sıra sende: Hazırım
   const mineToSing = user && !!s.cued && !!cur && (sameName(cur.singer, me.name) || (cur.mine && !cur.singer));
   $('cueMine').classList.toggle('hidden', !mineToSing);
+  // sırası gelen kişi sayfanın aşağısındaysa görsün: başa kayar, kısa mesaj çıkar (şarkı başına bir kez)
+  if (mineToSing && cueSeen !== cur.id) { cueSeen = cur.id; window.scrollTo({ top: 0, behavior: 'smooth' }); toast('🎤 Sıra sende! Hazır olunca Hazırım\'a bas'); }
+  if (!mineToSing) cueSeen = '';
   if (mineToSing) {
     $('cueMineSong').textContent = cur.title;
     const pending = cur.lyr === 'pending';
