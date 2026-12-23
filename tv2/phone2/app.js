@@ -40,7 +40,7 @@ async function pollAssets() {
 
 // Telefon sayfasının sürümü (her yüklemede bir artar; tv2/phone2/version.txt ile aynı): kumanda sayfasının en
 // altındaki "Sürüm 2.0.14" yazısının sonuna eklenir, sayfa her saniye yazıyı yenilese de eklenmiş kalır.
-const PAGE = 'S12';
+const PAGE = 'S13';
 {
   const v = $('ver');
   if (v) {

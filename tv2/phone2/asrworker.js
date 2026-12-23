@@ -428,8 +428,112 @@ async function sequentialAlign(asr, voc, lines, db, onsets, log = () => { }, pro
     if (tc >= end) ctx = null;
   }
   out.sort((a, b) => a[0] - b[0]);
-  const fin = fillUnheard(out, L, FT, onsets, voiced, dur, nk, log);
+  // duyulmayanlar duyulanların arasına konur. Söz dosyasının zamanları bu kayda uyuyorsa (duyulan satırların çoğu
+  // dosyadaki yerine düşüyorsa) ve bu sonuç dosyayla çelişiyorsa (eksik/yanlış sırada satır, nakarat karışmış)
+  // satırlar dosyadaki sırayla yerleşir; sonuç dosyayla zaten uyuyorsa olduğu gibi kalır.
+  const gl = [];
+  const G = fileGuide(out.map(o => o.slice()), L, FT, onsets, voiced, dur, nk, m => gl.push(m));
+  let fin = fillUnheard(out, L, FT, onsets, voiced, dur, nk, log);
+  if (G) {
+    const same = G.length === fin.length && G.every((g, i) => nk(g[1]) === nk(fin[i][1]) && Math.abs(g[0] - fin[i][0]) <= 1000);
+    if (same) log('   söz dosyası bu kayda uyuyor; sonuç dosyayla zaten uyumlu');
+    else { gl.forEach(m => log(m + ' (sıralı sonuç dosyayla çelişiyordu)')); fin = G; }
+  } else gl.forEach(m => log(m));
   return fin.map(o => [o[0], o[1], idx[o[2]], o[3], o[4]]);
+}
+
+/**
+ * Söz dosyası bu kaydın zamanlamasıyla mı yazılmış? Vokalde duyulan satırların çoğu (en az 4'ü ve %60'ı) dosyadaki
+ * aynı metinli bir satırın zamanına sabit bir kaymayla (±1.5 sn) düşüyorsa evet. O zaman:
+ *  - duyulan her satır, dosyada aynı metinli satırlardan zamanı uyanına sayılır (nakarat tekrarları karışmaz),
+ *  - dosyayla çelişen duyum atılır (ör. uzatılarak söylenen satırın ortasına yapışmış bir satır),
+ *  - duyulamayan satırlar dosyadaki zamanına (komşu duyulanların kaymasıyla) ve en yakın vokal başına konur,
+ *  - dosyada olmayan yerde (dosyanın bittiği yerden sonra ya da dosyada boş geçen uzun arada) iyi duyulan tekrar kalır.
+ * Ekrana yine yalnızca söz dosyasındaki satırlar çıkar. Uymuyorsa null.
+ * out: [ms, metin, L sırası, olasılık, 'h'|'a', sırada mı, zayıf tek satır mı]
+ */
+function fileGuide(out, L, FT, onsets, voiced, dur, nk, log = () => { }) {
+  const n = L.length;
+  let inc = 0; for (let i = 1; i < n; i++) if (FT[i] > FT[i - 1] + 0.3) inc++;
+  if (n < 4 || inc < 0.9 * (n - 1)) return null;                       // zamansız (ya da zamanı bozuk) dosya
+  const allHeard = out.filter(o => o[4] === 'h');
+  // kaymayı ve uyumu yalnızca vokalde belirgin duyulan satırlar belirler
+  const heard = allHeard.filter(o => o[3] == null || o[3] >= -5);
+  if (heard.length < 4) return null;
+  const sameIdx = L.map(x => { const k = nk(x); return L.map((y, j) => j).filter(j => nk(L[j]) === k); });
+  const near = (o, off, tol) => {
+    let best = -1, d = tol + 1e-9;
+    for (const j of sameIdx[o[2]]) { const e = Math.abs(o[0] / 1000 - FT[j] - off); if (e <= d) { d = e; best = j; } }
+    return best;
+  };
+  let off = 0, cnt = 0;
+  for (const o of heard) for (const j of sameIdx[o[2]]) {
+    const c = o[0] / 1000 - FT[j];
+    const m = heard.filter(h => near(h, c, 1.5) >= 0).length;
+    if (m > cnt || (m === cnt && Math.abs(c) < Math.abs(off))) { cnt = m; off = c; }
+  }
+  // dosya bu kaydın zamanlaması değilse (başka bir kayıt, başka sıra) eski yol
+  const bad = heard.filter(h => h[3] != null && h[3] >= -2.5 && near(h, off, 1.5) < 0).length;
+  if (cnt < Math.max(4, Math.ceil(0.8 * heard.length)) || bad > Math.max(2, Math.floor(0.15 * heard.length))) {
+    log(`   söz dosyasının zamanları bu kayda uymuyor (${cnt}/${heard.length} duyulan satır uydu)`); return null;
+  }
+  { const os = heard.map(h => { const j = near(h, off, 1.5); return j >= 0 ? h[0] / 1000 - FT[j] : null; }).filter(x => x != null).sort((a, b) => a - b); off = os[os.length >> 1]; }
+  // duyulanlar dosyadaki satırlarına (zayıf duyulan daha sıkı): her satıra en çok bir duyum (en uyanı); sıra bozulmaz
+  const at = new Map();
+  for (const h of allHeard) {
+    const tol = h[3] != null && h[3] < -5 ? 0.7 : 1.5;
+    const j = near(h, off, tol);
+    if (j < 0) continue;
+    const e = Math.abs(h[0] / 1000 - FT[j] - off);
+    if (!at.has(j) || e < at.get(j).e) at.set(j, { h, e });
+  }
+  const anchors = [...at].map(([j, v]) => ({ j, t: v.h[0] / 1000, h: v.h, e: v.e })).sort((a, b) => a.j - b.j);
+  for (let ch = true; ch;) {
+    ch = false;
+    for (let k = 1; k < anchors.length; k++) if (anchors[k].t <= anchors[k - 1].t + 0.5) {
+      anchors.splice(anchors[k].e > anchors[k - 1].e ? k : k - 1, 1); ch = true; break;
+    }
+  }
+  // her satırın kayması: komşu iki çapanın kaymaları arasında (yavaşça kayan kayıtlar için); uçlarda son 3 çapanın ortancası
+  const ofs = c => c.t - FT[c.j];
+  const med = a => { const s = a.slice().sort((x, y) => x - y); return s[s.length >> 1]; };
+  const offAt = i => {
+    if (!anchors.length) return off;
+    let a = -1; for (let k = 0; k < anchors.length; k++) if (anchors[k].j <= i) a = k;
+    if (a < 0) return med(anchors.slice(0, 3).map(ofs));
+    if (a === anchors.length - 1) return anchors[a].j === i ? ofs(anchors[a]) : med(anchors.slice(-3).map(ofs));
+    const A = anchors[a], B = anchors[a + 1];
+    return ofs(A) + (ofs(B) - ofs(A)) * (FT[i] - FT[A.j]) / Math.max(1e-6, FT[B.j] - FT[A.j]);
+  };
+  const H = [];
+  let last = -1, ai = 0;
+  for (let i = 0; i < n; i++) {
+    while (ai < anchors.length && anchors[ai].j < i) ai++;
+    const an = ai < anchors.length && anchors[ai].j === i ? anchors[ai] : null;
+    if (an) { H.push([Math.round(an.t * 1000), L[i], i, an.h[3], 'h', true, false]); last = an.t; continue; }
+    let t = FT[i] + offAt(i);
+    if (t < 0 || t > dur - 0.5) continue;
+    const next = ai < anchors.length ? anchors[ai].t : dur;
+    const on = onsets.filter(o => Math.abs(o - t) <= 1.2 && o > last + 0.8 && o < next - 0.8);
+    if (on.length) t = on.reduce((x, y) => Math.abs(y - t) < Math.abs(x - t) ? y : x);
+    t = Math.min(Math.max(t, last + 0.8), next - 0.8);
+    if (t <= last) continue;
+    H.push([Math.round(t * 1000), L[i], i, null, 'a', true, false]);
+    last = t;
+  }
+  // dosyada olmayan yerdeki iyi duyulan tekrarlar (dosyanın bitişinden sonra ya da dosyada 12 sn'den uzun boş arada)
+  const pred = L.map((x, i) => FT[i] + offAt(i));
+  const covered = t => pred.some((p, i) => t >= p - 1.0 && t < (i + 1 < n ? Math.min(pred[i + 1], p + 12) : p + 12));
+  const used = new Set(anchors.map(a => a.h));
+  const extra = allHeard.filter(h => !used.has(h) && h[3] >= -2.5 && !covered(h[0] / 1000) && !H.some(o => Math.abs(o[0] - h[0]) < 1000));
+  const dropped = allHeard.filter(h => !used.has(h) && !extra.includes(h));
+  log(`   söz dosyası bu kayda uyuyor (kayma ${off >= 0 ? '+' : ''}${off.toFixed(2)} sn, ${cnt}/${heard.length} duyulan satır): satırlar dosyadaki sırayla yerleşti` +
+    (dropped.length ? `; dosyayla çelişen ${dropped.length} duyum atıldı: ${dropped.map(h => `${h[1]} ${(h[0] / 1000).toFixed(1)} sn`).join(' / ')}` : '') +
+    (extra.length ? `; dosyada olmayan yerde ${extra.length} tekrar kaldı` : ''));
+  for (const h of extra) H.push([h[0], h[1], h[2], h[3], 'h', false, false]);
+  H.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < H.length; i++) if (H[i][0] < H[i - 1][0] + 400) H[i][0] = H[i - 1][0] + 400;
+  return H;
 }
 
 /**
