@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="tr" data-api="9">
+<html lang="tr" data-api="10">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -125,6 +125,23 @@
   #queue .item.lift { background:var(--card2); border-radius:12px; box-shadow:0 10px 24px rgba(0,0,0,.6); z-index:5; transform-origin:center; transition:none; }
   #queue .item.dropB { box-shadow:inset 0 -4px 0 var(--acc); }
   #queue .item.dropT { box-shadow:inset 0 4px 0 var(--acc); }
+  /* 2.0.19: kayıt (fotoğraf + isim) ve kullanıcı menüsü (yönetici olmayan: yalnızca arama, profil, kendi şarkıları) */
+  .regph { width:150px; height:150px; border-radius:50%; margin:10px auto 4px; background:linear-gradient(135deg,#18e0ff,#ffc21a); display:flex; align-items:center; justify-content:center; font-size:52px; overflow:hidden; box-shadow:0 0 18px rgba(24,224,255,.35); }
+  .regph img { width:100%; height:100%; object-fit:cover; }
+  .regph.sm { width:120px; height:120px; font-size:40px; }
+  #regBox input[type=text] { width:100%; font-size:17px; padding:12px; margin-top:10px; text-align:center; }
+  .regname { font-size:24px; font-weight:800; margin:8px 0 12px; word-break:break-word; }
+  .profile { display:flex; align-items:center; gap:12px; }
+  .profile img, .profile .ph { width:64px; height:64px; border-radius:50%; object-fit:cover; flex:none; background:linear-gradient(135deg,#18e0ff,#ffc21a); display:flex; align-items:center; justify-content:center; font-size:26px; color:#02121a; }
+  .profile .nm { font-size:19px; font-weight:800; word-break:break-word; }
+  #cueMine { border-color:rgba(255,194,26,.6); box-shadow:0 0 18px rgba(255,194,26,.2); text-align:center; }
+  #cueMine .big { font-size:21px; font-weight:800; margin:4px 0; }
+  #noLyrCard { border-color:#ff7a45; box-shadow:0 0 16px rgba(255,122,69,.25); }
+  #noLyrCard .w { color:#ffb08f; font-size:14px; margin:6px 0; text-align:left; }
+  .hl { background:var(--card2); border-radius:10px; padding:8px; margin-top:8px; font-size:13px; text-align:left; }
+  body.user .tabs, body.user #nowCard, body.user #pageQueue, body.user #pageLyrics, body.user #pageLib, body.user #updCard,
+  body.user .adm, body.user .foot .upd { display:none !important; }
+  body.unreg .tabs { display:none !important; }
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; z-index:20; padding:24px; }
   .modal .box { background:var(--card); border-radius:18px; padding:20px; max-width:360px; width:100%; text-align:center; }
   .modal .box p { color:var(--muted); font-size:14px; line-height:1.4; }
@@ -140,6 +157,28 @@
     <p id="adminWhy" style="color:var(--acc)"></p>
     <p>Yönetici çalan her şarkıyı durdurabilir, sıradaki bütün şarkıları silebilir ve yerlerini değiştirebilir.<br>Hayır dersen şarkı ekleyebilir, kendi şarkılarını yönetebilirsin.</p>
     <div class="row"><button onclick="answerAdmin(false)">Hayır</button><button class="main" onclick="answerAdmin(true)">Evet, devral</button></div>
+  </div>
+</div>
+
+<div class="modal hidden" id="regBox" style="z-index:30">
+  <div class="box">
+    <div style="font-weight:800;font-size:20px">Hoş geldin! 🎤</div>
+    <p>Şarkı söylerken TV'de fotoğrafın ve adın görünecek. Önce fotoğrafını çek ve adını yaz.</p>
+    <div class="regph" id="regPh" onclick="$('regIn').click()">📷</div>
+    <div class="row" style="margin:6px 0 0"><button onclick="$('regIn').click()" id="regPhBtn">📷 Fotoğrafını çek</button></div>
+    <input type="text" id="regName" placeholder="Adın (ör. Ali Yılmaz)" autocomplete="off" maxlength="40" enterkeyhint="done">
+    <div class="row"><button class="main go" id="regNextBtn" onclick="regNext()" disabled>Devam</button></div>
+    <div class="info bad" id="regMsg"></div>
+    <input type="file" id="regIn" accept="image/*" capture="user" class="hidden">
+  </div>
+</div>
+
+<div class="modal hidden" id="regOk" style="z-index:31">
+  <div class="box">
+    <div style="font-weight:800;font-size:19px">Bilgilerin doğru mu?</div>
+    <div class="regph" id="regOkPh"></div>
+    <div class="regname" id="regOkName"></div>
+    <div class="row"><button onclick="regFix()">✏️ Düzelt</button><button class="main" id="regSaveBtn" onclick="regSave()">✓ Evet, doğru</button></div>
   </div>
 </div>
 
@@ -161,6 +200,27 @@
   <div class="s" id="updNotes" style="font-size:13px;color:#bfe9cf;margin:4px 0 8px"></div>
   <div class="row" style="margin-top:4px"><button class="main" id="updBtn" onclick="doUpdate()">⬆ Güncelle</button></div>
   <div class="info" id="updStatus" style="color:#bfe9cf"></div>
+</div>
+
+<div class="card hidden" id="meCard">
+  <div class="profile">
+    <span class="ph" id="mePh">🎤</span>
+    <div style="flex:1;min-width:0"><div class="nm" id="meName"></div><div class="s" style="color:var(--muted);font-size:13px">Şarkı ekleyince TV'de bu fotoğraf ve ad çıkar</div></div>
+  </div>
+  <div class="row"><button onclick="$('mePhotoIn').click()">📷 Fotoğrafı değiştir</button><button onclick="meRename()">✏️ Adını düzenle</button></div>
+  <input type="file" id="mePhotoIn" accept="image/*" capture="user" class="hidden">
+</div>
+
+<div class="card hidden" id="cueMine">
+  <div class="big">🎤 Sıra sende!</div>
+  <div id="cueMineSong" style="font-weight:600"></div>
+  <div class="info" id="cueMineInfo" style="font-size:14px"></div>
+  <div class="row hidden" id="cueMineRow"><button class="main go" onclick="singerReady()">🎤 Hazırım</button></div>
+</div>
+
+<div class="card hidden" id="noLyrCard">
+  <div class="sec"><span>⚠ Sözü olmayan şarkı</span></div>
+  <div id="noLyr"></div>
 </div>
 
 <div class="card" id="nowCard">
@@ -242,6 +302,11 @@
   <div id="jobs"></div>
 </div>
 
+<div class="card hidden" id="mineCard">
+  <div class="sec"><span>🎵 TV sırasındaki şarkıların</span></div>
+  <div id="mine"></div>
+</div>
+
 <div id="pageSearch">
   <div class="card">
     <div class="searchrow">
@@ -252,11 +317,11 @@
     <div class="opts" style="margin-bottom:6px">
       <label><input type="checkbox" id="lmode"> 📖 Sadece sözü olan şarkılar (en iyi senkron)</label>
     </div>
-    <div class="opts">
+    <div class="opts adm">
       <label><input type="checkbox" id="kara"> "karaoke" ekle</label>
       <input type="text" id="singer" placeholder="Söyleyen (isim)" style="max-width:52%">
     </div>
-    <div class="photo">
+    <div class="photo adm">
       <img id="photoImg" alt="">
       <div style="flex:1">
         <div style="font-size:13px;color:var(--muted)" id="photoTxt">Söyleyenin fotoğrafı TV'de sol üstte görünür</div>
@@ -315,7 +380,7 @@
 </div>
 
 <div class="row onlyAdmin hidden" style="margin:0 0 10px"><button onclick="releaseAdmin()">👑 Yöneticiliği bırak</button></div>
-<div class="foot"><span id="ver"></span> • <a href="#" onclick="checkUpdate();return false">Güncellemeleri kontrol et</a></div>
+<div class="foot"><span id="ver"></span><span class="upd"> • <a href="#" onclick="checkUpdate();return false">Güncellemeleri kontrol et</a></span></div>
 
 <div class="tabs">
   <button class="on" id="tabS" onclick="tab('S')">🔍 Ara</button>
@@ -398,7 +463,7 @@ async function releaseAdmin() {
 }
 
 // güvenli sayfadaki hazırlık modülü (app.js) kumandanın durumunu ve mesajlarını buradan kullanır
-window.ktv = { state: () => state, toast: (m, e) => toast(m, e), refresh: () => api('/api/state').then(render).catch(() => {}),
+window.ktv = { state: () => state, name: () => (state && state.me && state.me.name) || '', toast: (m, e) => toast(m, e), refresh: () => api('/api/state').then(render).catch(() => {}),
   inLibrary: id => libIds.has(id), addFromLibrary: (id, mode) => libAddId(id, mode), libraryChanged: () => loadLib() };
 
 // Düz (http) kumanda açıldıysa ve TV'nin güvenli sayfası çalışıyorsa oraya geçilir: telefonda hazırlama yalnızca orada var.
@@ -419,7 +484,16 @@ function render(s) {
   state = s;
   $('dot').classList.add('on');
   const me = s.me || { admin: false, canControl: true };
-  maybeAskAdmin(s);
+  // 2.0.19: önce kayıt (fotoğraf + ad); yönetici olmayan yalnızca kullanıcı menüsünü görür.
+  // Yöneticiliği devralan telefon hemen yönetici paneline geçer.
+  const reg = me.registered !== false;
+  document.body.classList.toggle('unreg', !reg);
+  document.body.classList.toggle('user', reg && !me.admin);
+  if (!reg) openReg(); else closeReg();
+  if (reg && !me.admin && curTab !== 'S') tab('S');
+  if (reg && me.name && !$('singer').value) $('singer').value = me.name;
+  renderMe(s);
+  if (reg) maybeAskAdmin(s); else $('adminAsk').classList.add('hidden');
   $('crown').classList.toggle('hidden', !me.admin);
   const locked = !!s.current && !me.canControl;
   $('nowCard').classList.toggle('locked', locked);
@@ -442,6 +516,8 @@ function render(s) {
   $('lyrBtn').classList.toggle('main', !!s.lyricsOn);
   $('offs').textContent = (s.lyricsOffset > 0 ? '+' : '') + (s.lyricsOffset / 1000).toFixed(1) + 's';
   renderCue(s);
+  renderMine(s);
+  renderNoLyr(s);
   if (curTab === 'Q' && !!(s.me && s.me.admin) !== pplAdmin) { pplAdmin = !!(s.me && s.me.admin); loadPeople(); }
   renderLyrics(s);
   renderExtras(s);
@@ -463,7 +539,7 @@ function render(s) {
       ${can && (me.admin ? n > 1 : mineCount > 1) ? '<span class="grip">≡</span>' : ''}
       <img src="${esc(q.thumb)}" loading="lazy" alt="" draggable="false">
       <div class="info"><div class="t">${i+1}. ${esc(q.title)}${q.mine ? '<span class="tag me">senin</span>' : ''}</div>
-        <div class="s">${can ? `<button class="who" onclick="pickSinger(${i},'${esc(q.id)}')">🎤 ${q.singer ? esc(q.singer) : 'Söyleyen seç'}</button> • ` : (q.singer ? '🎤 ' + esc(q.singer) + ' • ' : '')}${esc(fmtSec(q.duration))}${q.lyr === 'pending' ? ' • ⏳ sözler hazırlanıyor' + (q.lp ? ' %' + q.lp : '') : ''}</div></div>
+        <div class="s">${can ? `<button class="who" onclick="pickSinger(${i},'${esc(q.id)}')">🎤 ${q.singer ? esc(q.singer) : 'Söyleyen seç'}</button> • ` : (q.singer ? '🎤 ' + esc(q.singer) + ' • ' : '')}${esc(fmtSec(q.duration))}${q.lyr === 'pending' ? ' • ⏳ sözler hazırlanıyor' + (q.lp ? ' %' + q.lp : '') : (q.lyr === 'none' || q.lyr === 'failed') ? ' • <span style="color:#ffb08f">⚠ sözü yok</span>' : ''}</div></div>
       ${can ? `<div class="qbtn">
         ${me.admin && i > 0 ? `<button onclick="cmd('top',${i},{id:'${esc(q.id)}'})">⤒</button>` : ''}
         <button onclick="cmd('remove',${i})">✕</button>
@@ -749,7 +825,12 @@ $('vocal').addEventListener('change', () => {
   clearTimeout(vocalTimer);
   cmd('vocal', +$('vocal').value).then(() => setTimeout(() => { vocalDragging = false; }, 800));
 });
-function singerName() { return $('singer').value.trim(); }
+function singerName() {
+  const me = (state && state.me) || {};
+  // kullanıcı her zaman kendi şarkısını söyler; yönetici başkası için de ekleyebilir
+  if (me.registered && !me.admin) return me.name || '';
+  return $('singer').value.trim();
+}
 async function refreshPhoto(force) {
   const name = singerName();
   if (!force && photoFor === name) return;
@@ -864,8 +945,7 @@ async function lsearch(q) {
           <div class="s">${r.synced ? '⏱ zamanlı söz' : '📝 zamansız söz (kıta kıta)'}${r.duration > 0 ? ' • ' + fmtSec(Math.round(r.duration)) : ''}${r.album ? ' • ' + esc(r.album) : ''}</div>
           <div class="acts">
             <button class="main" onclick="ladd(${i},'end')">+ Sıraya</button>
-            ${state && state.me && state.me.admin ? `<button onclick="ladd(${i},'next')">Sıradaki</button>` : ''}
-            <button class="pink" onclick="ladd(${i},'now')">▶ Şimdi</button>
+            ${state && state.me && state.me.admin ? `<button onclick="ladd(${i},'next')">Sıradaki</button><button class="pink" onclick="ladd(${i},'now')">▶ Şimdi</button>` : ''}
           </div>
         </div>
       </div>`).join('');
@@ -876,7 +956,7 @@ async function lsearch(q) {
 
 async function ladd(i, mode, force, dup) {
   const r = lastResults[i];
-  const singer = $('singer').value.trim();
+  const singer = singerName();
   try { localStorage.setItem('singer', singer); } catch (e) {}
   toast('YouTube\'da aynı kayıt aranıyor…');
   try {
@@ -926,8 +1006,7 @@ async function search(text) {
           <div class="s">${esc(r.channel)}${r.duration > 0 ? ' • ' + fmtSec(r.duration) : ''}${libIds.has(r.id) ? ' • hemen hazır' : ''}</div>
           <div class="acts">
             <button class="main" onclick="add(${i},'end')">+ Sıraya</button>
-            ${state && state.me && state.me.admin ? `<button onclick="add(${i},'next')">Sıradaki</button>` : ''}
-            <button class="pink" onclick="add(${i},'now')">▶ Şimdi</button>
+            ${state && state.me && state.me.admin ? `<button onclick="add(${i},'next')">Sıradaki</button><button class="pink" onclick="add(${i},'now')">▶ Şimdi</button>` : ''}
           </div>
         </div>
       </div>`).join('');
@@ -938,7 +1017,7 @@ async function search(text) {
 
 async function add(i, mode, force) {
   const r = lastResults[i];
-  const singer = $('singer').value.trim();
+  const singer = singerName();
   try { localStorage.setItem('singer', singer); } catch (e) {}
   // arşivde: hemen hazır (vokal ayırma ve söz eşleştirme yeniden yapılmaz)
   if (libIds.has(r.id)) return libAddId(r.id, mode);
@@ -1021,17 +1100,18 @@ function renderLib() {
           <button class="pink" onclick="libAdd(${i},'now')">▶ Şimdi</button>
           <button onclick="libOpen = libOpen === ${i} ? -1 : ${i}; renderLib()">⋯</button>
         </div>
+        ${x.hand && !x.handOk ? `<div class="hl">📝 Sözü <b>${esc(x.hand)}</b> ekledi. Şarkıyı çalıp bak: senkron doğru mu?
+          ${admin ? `<div class="acts"><button class="main" onclick="libHand(${i},1)">✓ Doğru</button><button class="pink" onclick="libHand(${i},0)">✗ Yanlış</button></div>` : ''}</div>` : ''}
         ${libOpen === i ? `<div class="acts">
           <button onclick="libStatus(${i},'ok')">✓ Senkron doğru</button>
           <button onclick="libProblem(${i})">⚠ Sorun var</button>
-          ${admin ? `<button onclick="libDel(${i})">🗑 Sil</button>` : ''}
-        </div>` : ''}
+        </div>${admin ? `<div class="acts"><button onclick="libRename(${i})">✏️ Adını değiştir</button><button onclick="libDel(${i})">🗑 Sil</button></div>` : ''}` : ''}
       </div>
     </div>`).join('');
 }
 $('libQ').addEventListener('input', renderLib);
 async function libAddId(id, mode, force) {
-  const singer = $('singer').value.trim();
+  const singer = singerName();
   try { localStorage.setItem('singer', singer); } catch (e) {}
   toast('📚 Arşivden hazırlanıyor…');
   try {
@@ -1063,6 +1143,19 @@ async function libProblem(i) {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     toast('⚠ Rapor indirildi — Claude\'a gönder'); libOpen = -1; loadLib();
   } catch (e) { toast('Rapor alınamadı', true); }
+}
+async function libHand(i, ok) {
+  const x = libSongs[i];
+  if (!ok && !confirm('"' + x.title + '" için eklenen sözler silinsin mi?\nŞarkı yeniden sözsüz olur; biri tekrar arayıp ekleyebilir.')) return;
+  try { await api('/api/library/hand', { id: x.id, ok: ok ? 1 : 0 }); toast(ok ? '✓ Sözler bu şarkıya kalıcı olarak kaydedildi' : 'Sözler silindi'); loadLib(); }
+  catch (e) { toast(e.message, true); }
+}
+async function libRename(i) {
+  const x = libSongs[i];
+  const t = (prompt('Şarkının görünen adı:', x.title) || '').trim();
+  if (!t || t === x.title) return;
+  try { await api('/api/library/rename', { id: x.id, title: t }); toast('✓ ' + t); libOpen = -1; loadLib(); }
+  catch (e) { toast(e.message, true); }
 }
 async function libDel(i) {
   const x = libSongs[i];
@@ -1147,6 +1240,158 @@ async function setWho(name) {
   const i = whoIdx, id = whoId;
   closeWho();
   if (await cmd('singer', i, { id, name })) toast(name ? '🎤 ' + name : 'Söyleyen kaldırıldı');
+}
+
+// ---------------------------------------------------------------- 2.0.19: kayıt, kullanıcı menüsü, sözsüz şarkılar
+// fotoğraf: en çok 800 piksel JPEG (TV'de yuvarlak kırpılır)
+async function shrinkPhoto(file) {
+  const bmp = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
+  const max = 800, sc = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+async function sendPhoto(name, data) {
+  const r = await fetch('/api/photo?' + new URLSearchParams({ singer: name, cid: CID }), { method: 'POST', body: data, headers: { 'Content-Type': 'text/plain' } });
+  if (!r.ok) { let m = 'Fotoğraf gönderilemedi'; try { m = (await r.json()).error || m; } catch (e) {} throw new Error(m); }
+}
+
+// kayıt: fotoğraf + ad → "Bilgilerin doğru mu?" → kayıt
+let regPhoto = null, regSaving = false;
+function regReady() { $('regNextBtn').disabled = !(regPhoto && $('regName').value.trim()); }
+function openReg() {
+  if (!$('regOk').classList.contains('hidden') || regSaving) return;
+  $('regBox').classList.remove('hidden');
+}
+function closeReg() { $('regBox').classList.add('hidden'); $('regOk').classList.add('hidden'); }
+$('regIn').addEventListener('change', async () => {
+  const f = $('regIn').files[0]; $('regIn').value = '';
+  if (!f) return;
+  try {
+    regPhoto = await shrinkPhoto(f);
+    $('regPh').innerHTML = `<img src="${regPhoto}" alt="">`;
+    $('regPhBtn').textContent = '📷 Yeniden çek';
+    $('regMsg').textContent = '';
+  } catch (e) { $('regMsg').textContent = 'Fotoğraf okunamadı, tekrar çek'; }
+  regReady();
+});
+$('regName').addEventListener('input', regReady);
+$('regName').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('regName').blur(); if (!$('regNextBtn').disabled) regNext(); } });
+function regNext() {
+  const name = $('regName').value.trim().replace(/\s+/g, ' ');
+  if (!regPhoto) { $('regMsg').textContent = 'Önce fotoğrafını çek'; return; }
+  if (!name) { $('regMsg').textContent = 'Adını yaz'; return; }
+  $('regOkPh').innerHTML = `<img src="${regPhoto}" alt="">`;
+  $('regOkName').textContent = name;
+  $('regBox').classList.add('hidden'); $('regOk').classList.remove('hidden');
+}
+function regFix() { $('regOk').classList.add('hidden'); $('regBox').classList.remove('hidden'); }
+async function regSave() {
+  const name = $('regOkName').textContent;
+  regSaving = true; $('regSaveBtn').disabled = true;
+  try {
+    const s = await api('/api/me/register', { name });
+    try { await sendPhoto(name, regPhoto); } catch (e) { toast(e.message + ' (sonra profilinden değiştirebilirsin)', true); }
+    try { localStorage.setItem('singer', name); } catch (e) {}
+    $('singer').value = name;
+    regPhoto = null; regSaving = false; $('regSaveBtn').disabled = false;
+    closeReg();
+    render(s);
+    toast('✓ Hoş geldin ' + name);
+  } catch (e) {
+    regSaving = false; $('regSaveBtn').disabled = false;
+    $('regOk').classList.add('hidden'); $('regBox').classList.remove('hidden');
+    $('regMsg').textContent = e.message || 'Kayıt olmadı, tekrar dene';
+  }
+}
+
+// profil: kendi fotoğrafı ve adı
+let mePhotoKey = '';
+function renderMe(s) {
+  const me = s.me || {};
+  const show = !!me.registered && !me.admin;
+  $('meCard').classList.toggle('hidden', !show);
+  if (!show) return;
+  $('meName').textContent = me.name;
+  const key = me.name + ':' + (s.photoVersion || 0);
+  if (key === mePhotoKey) return;
+  mePhotoKey = key;
+  const ph = $('mePh');
+  const img = new Image();
+  img.onload = () => { const el = document.createElement('img'); el.id = 'mePh'; el.src = img.src; el.alt = ''; ph.replaceWith(el); };
+  img.onerror = () => { const el = document.createElement('span'); el.className = 'ph'; el.id = 'mePh'; el.textContent = (me.name || '?').slice(0, 1).toLocaleUpperCase('tr'); $('mePh').replaceWith(el); };
+  img.src = '/api/photo?' + new URLSearchParams({ singer: me.name, v: s.photoVersion || 0 });
+}
+$('mePhotoIn').addEventListener('change', async () => {
+  const f = $('mePhotoIn').files[0]; $('mePhotoIn').value = '';
+  const name = state && state.me && state.me.name;
+  if (!f || !name) return;
+  toast('Fotoğraf gönderiliyor…');
+  try { await sendPhoto(name, await shrinkPhoto(f)); mePhotoKey = ''; toast('✓ Fotoğrafın değişti'); window.ktv.refresh(); }
+  catch (e) { toast(e.message, true); }
+});
+async function meRename() {
+  const cur = (state && state.me && state.me.name) || '';
+  const to = (prompt('Adın:', cur) || '').trim();
+  if (!to || to === cur) return;
+  try {
+    const s = await api('/api/me/rename', { name: to });
+    try { localStorage.setItem('singer', to); } catch (e) {}
+    $('singer').value = to; mePhotoKey = '';
+    render(s); toast('✓ ' + to);
+  } catch (e) { toast(e.message, true); }
+}
+
+// kullanıcının TV sırasındaki şarkıları: kaçıncı sırada, sözü yoksa "Söz ara"; sırası gelince "Hazırım"
+const noLines = x => x && (x.lyr === 'none' || x.lyr === 'failed');
+const lyrBtn = x => noLines(x) ? `<div class="acts"><button class="main" onclick="findLyrics('${esc(x.id)}')">🔎 Söz ara</button></div>` : '';
+const lyrTxt = x => x.lyr === 'pending' ? ' • ⏳ sözler hazırlanıyor' + (x.lp ? ' %' + x.lp : '') : noLines(x) ? ' • <span style="color:#ffb08f">sözü yok</span>' : '';
+let mineKey = '';
+function renderMine(s) {
+  const me = s.me || {};
+  const user = !!me.registered && !me.admin;
+  const cur = s.current;
+  // sıra sende: Hazırım
+  const mineToSing = user && !!s.cued && !!cur && (sameName(cur.singer, me.name) || (cur.mine && !cur.singer));
+  $('cueMine').classList.toggle('hidden', !mineToSing);
+  if (mineToSing) {
+    $('cueMineSong').textContent = cur.title;
+    const pending = cur.lyr === 'pending';
+    $('cueMineInfo').textContent = s.singerReady ? '✓ Hazırsın. Yönetici ▶ Başlat\'a basınca şarkı başlar.'
+      : pending ? '⏳ Sözler hazırlanıyor' + (cur.lp ? ' %' + cur.lp : '…') + '. Hazır olunca Hazırım\'a bas.'
+      : 'TV\'ye geç. Hazır olunca Hazırım\'a bas, yönetici şarkıyı başlatsın.';
+    $('cueMineRow').classList.toggle('hidden', !!s.singerReady);
+  }
+  const rows = [];
+  if (user && cur && cur.mine) rows.push([cur, s.cued ? '🎤 Sıra sende' : '▶ Şu an çalıyor']);
+  if (user) s.queue.forEach((q, i) => { if (q.mine) rows.push([q, `TV'de ${i + 1}. sırada`]); });
+  $('mineCard').classList.toggle('hidden', !rows.length);
+  const key = JSON.stringify(rows.map(([x, t]) => [x.id, t, x.lyr, x.lp, x.title])) + !!window.ktvLyrics;
+  if (key === mineKey) return;
+  mineKey = key;
+  $('mine').innerHTML = rows.map(([x, t]) => `<div class="item"><img src="${esc(x.thumb)}" loading="lazy" alt="">
+    <div class="info" style="text-align:left"><div class="t">${esc(x.title)}</div><div class="s"><b style="color:var(--acc)">${esc(t)}</b>${lyrTxt(x)}</div>
+    ${noLines(x) ? `<div style="margin-top:6px;font-size:13px;color:var(--muted)">Sözü bulunamadı: ara, bul, ekle.</div>${lyrBtn(x)}` : ''}</div></div>`).join('');
+}
+
+// yönetici: sözü olmayan şarkı başlamaz; uyarı burada (ve yeni gelende bir kez kısa mesajla)
+let noLyrKey = '', warned = new Set();
+function renderNoLyr(s) {
+  const me = s.me || {};
+  const list = !me.admin ? [] : [s.cued ? s.current : null, ...s.queue].filter(noLines);
+  $('noLyrCard').classList.toggle('hidden', !list.length);
+  for (const x of list) if (!warned.has(x.id)) { warned.add(x.id); toast('⚠ "' + x.title + '": sözü yok', true); }
+  const key = JSON.stringify(list.map(x => [x.id, x.singer, x.lyr])) + !!window.ktvLyrics;
+  if (key === noLyrKey) return;
+  noLyrKey = key;
+  $('noLyr').innerHTML = list.map(x => `<div class="w">⚠ <b>"${esc(x.title)}"</b>${x.singer ? ' (🎤 ' + esc(x.singer) + ')' : ''}: sözü yok. Söz eklenmezse başlamaz; istersen ▶ Başlat ile onaylayıp sözsüz başlatabilirsin.${lyrBtn(x)}</div>`).join('');
+}
+
+// "Söz ara": seçilen sözler bu telefonda vokalle eşleştirilir (güvenli sayfadaki hazırlık modülü)
+function findLyrics(id) {
+  const x = state && [state.current, ...state.queue].find(y => y && y.id === id);
+  if (!window.ktvLyrics) { toast('Söz eklemek için kumandayı QR ile yeniden aç (güvenli sayfa)', true); return; }
+  window.ktvLyrics(x || { id, title: '' });
 }
 
 loadLib();

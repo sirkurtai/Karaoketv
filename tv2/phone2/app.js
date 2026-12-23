@@ -40,7 +40,7 @@ async function pollAssets() {
 
 // Telefon sayfasının sürümü (her yüklemede bir artar; tv2/phone2/version.txt ile aynı): kumanda sayfasının en
 // altındaki "Sürüm 2.0.14" yazısının sonuna eklenir, sayfa her saniye yazıyı yenilese de eklenmiş kalır.
-const PAGE = 'S11';
+const PAGE = 'S12';
 {
   const v = $('ver');
   if (v) {
@@ -186,7 +186,8 @@ setInterval(() => { const j = jobs.find(x => x.state === 'run' || x.state === 'r
 // kendiliğinden devralır; sözlerin eşleştirilmesi o telefonun bitirdiği son parçadan sürer.
 // Yönetici "📲 Ben hazırlayayım" ile istediği işi hemen de devralabilir. İşi devredilen telefon durur.
 let beatBusy = false, beatTimer = null, beatAgain = false, others = [], tvPrep = false, claiming = new Set();
-const myName = () => { try { return (localStorage.getItem('singer') || '').trim().slice(0, 40); } catch { return ''; } };
+// kayıtlı ad (2.0.19: herkes fotoğraf ve adıyla kayıt olur); eski TV'de kumandaya yazılan ad
+const myName = () => { const n = window.ktv?.name?.(); if (n) return n.slice(0, 40); try { return (localStorage.getItem('singer') || '').trim().slice(0, 40); } catch { return ''; } };
 const amAdmin = () => !!window.ktv?.state?.()?.me?.admin;
 function beatSoon() { clearTimeout(beatTimer); beatTimer = setTimeout(beatNow, 300); }
 async function beatNow() {
@@ -194,8 +195,8 @@ async function beatNow() {
   beatBusy = true; clearTimeout(beatTimer);
   try {
     const list = jobs.filter(j => ACTIVE.includes(j.state)).map(j => {
-      const o = { id: j.song.id, state: j.state, p: Math.round(100 * (j.p || 0)), text: j.text || '',
-        song: { title: j.song.title, channel: j.song.channel, duration: j.song.duration || 0, thumb: j.song.thumb || '', singer: j.song.singer || '', mode: j.song.mode || 'end', lid: j.song.lid || 0, forCid: j.song.forCid || '', forWho: j.song.forWho || '' } };
+      const o = { id: j.song.id, state: j.state, p: Math.round(100 * (j.p || 0)), text: j.text || '', hand: !!j.song.hand,
+        song: { title: j.song.title, channel: j.song.channel, duration: j.song.duration || 0, thumb: j.song.thumb || '', singer: j.song.singer || '', mode: j.song.mode || 'end', lid: j.song.lid || 0, forCid: j.song.forCid || '', forWho: j.song.forWho || '', hand: j.song.hand || '' } };
       if (j.lyr?.found && j.lyr.lines?.length && !j.lyrSent) o.lyr = { artist: j.lyr.artist || '', track: j.lyr.track || '', lines: j.lyr.lines };
       return o;
     });
@@ -288,7 +289,7 @@ async function takeOver(o, auto = false) {
   try {
     const r = await api(`/api/prep/claim?cid=${encodeURIComponent(CID)}&id=${encodeURIComponent(o.id)}&name=${encodeURIComponent(myName())}`, { method: 'POST' });
     const s = r.song || o.song || {};
-    const song = { id: r.id, title: s.title, channel: s.channel, duration: s.duration || 0, thumb: s.thumb, singer: s.singer || '', mode: s.mode || 'end', lid: s.lid || 0, forCid: r.forCid || '', forWho: r.forWho || '' };
+    const song = { id: r.id, title: s.title, channel: s.channel, duration: s.duration || 0, thumb: s.thumb, singer: s.singer || '', mode: s.mode || 'end', lid: s.lid || 0, forCid: r.forCid || '', forWho: r.forWho || '', hand: s.hand || '' };
     const tk = { fromWho: r.takenFromWho || o.who || '', phase: r.phase };
     const job = addJob(song, 0, r.phase === 'B' ? 'Devralındı: sözler eşleştirilecek…' : 'Devralındı: hazırlanacak…', r.phase === 'B' ? 'queued' : 'wait', tk);
     if (r.lyr) { job.lyrFile = r.lyr; job.lyrSent = true; }
@@ -430,7 +431,10 @@ async function prepare(job) {
       const add = await api('/api/library/queue?' + new URLSearchParams({ id: s.id, singer: s.singer || '', mode: s.mode || 'end', force: 1, cid: s.forCid || CID }), { method: 'POST' });
       job.lyr = null; job.sameRec = true; job.place = add.added;
       const where = add.added === 0 ? 'TV\'de sırası geldi' : `TV'de ${add.added}. sırada`;
-      show(job, `Hazır: ${where} · 📚 arşivden (vokal ayırma ve sözler daha önce yapılmıştı) · ${Math.round((performance.now() - t0) / 1000)} sn`, 1, 'ok');
+      const tvSong = [add.current, ...(add.queue || [])].find(x => x && x.id === s.id);
+      const noLyr = tvSong && (tvSong.lyr === 'none' || tvSong.lyr === 'failed');
+      show(job, `Hazır: ${where} · 📚 arşivden ` + (noLyr ? '· sözü yok' : '(vokal ayırma ve sözler daha önce yapılmıştı)') + ` · ${Math.round((performance.now() - t0) / 1000)} sn`, 1, 'ok');
+      if (noLyr) offerLyrics(job);
       await prepDel(s.id);
       window.ktv?.refresh?.();
       return;
@@ -551,7 +555,7 @@ async function prepare(job) {
   }
   const where = add.place === 0 ? 'TV\'de sırası geldi' : `TV'de ${add.place}. sırada`;
   if (lyr.found && lyr.lines?.length) show(job, `${where} · sözler sesle eşleştirilecek · ${job.sepInfo}`, 0.5, 'ok', 'queued');
-  else show(job, `Hazır: ${where} · söz bulunamadı (yalnızca müzik) · ${job.sepInfo}`, 1, 'ok');
+  else { show(job, `Hazır: ${where} · söz bulunamadı · ${job.sepInfo}`, 1, 'ok'); offerLyrics(job); }
   window.ktv?.refresh?.();
 }
 
@@ -635,8 +639,96 @@ function tellCheckpoint(job, ck) {
 // Sözler eşleştirilemedi: TV şarkıyı sonsuza dek beklemesin (yönetici "sözsüz başlatılsın mı?" diye sorulur)
 function tellLyricsFailed(job, why) {
   return api('/api/prepared/add', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: job.song.id, linesOnly: true, failed: true, why, lines: [] }) }).catch(() => {});
+    body: JSON.stringify({ id: job.song.id, linesOnly: true, failed: true, why, lines: [], hand: job.song.hand || undefined }) }).catch(() => {});
 }
+
+// ---------------------------------------------------------------- "🔎 Söz ara" (TV 2.0.19)
+// Sözü bulunamayan şarkıda, şarkıyı hazırlayan (ya da sözsüz şarkıyı gören yönetici) sözü arar, bulur, ekler.
+// Seçilen sözler bu telefonda vokalle eşleştirilir (ayrılmış vokal telefonda yoksa TV'den gelir) ve TV'ye gider;
+// şarkı arşive sözlü girer. Yönetici "senkron doğru" deyince o şarkının sözü hep bu olur.
+function offerLyrics(job) {
+  if (job.el.querySelector('.jlyr')) return;
+  const b = document.createElement('button');
+  b.className = 'main jlyr'; b.style.cssText = 'font-size:14px;padding:8px 12px;margin-top:8px';
+  b.textContent = '🔎 Söz ara';
+  b.onclick = () => openLyricsFinder(job.song);
+  job.el.querySelector('.info').appendChild(b);
+  window.ktv?.toast?.(`"${job.song.title}": sözü bulunamadı. 🔎 Söz ara ile bulup ekleyebilirsin.`);
+}
+const cleanTitle = t => String(t || '').replace(/[([][^)\]]*[)\]]/g, ' ').replace(/\b(official|video|lyrics?|audio|klip|hd|4k|music)\b/gi, ' ')
+  .replace(/[|•]/g, ' ').replace(/\s+/g, ' ').trim();
+let finderSong = null;
+function finder() {
+  let m = $('lyrFind');
+  if (m) return m;
+  m = document.createElement('div'); m.className = 'modal hidden'; m.id = 'lyrFind'; m.style.zIndex = '25';
+  m.innerHTML = `<div class="box" style="text-align:left;max-height:88vh;overflow:auto">
+    <div style="font-weight:800;font-size:18px">🔎 Söz ara</div>
+    <div class="info" id="lfSong" style="text-align:left;margin:4px 0 8px"></div>
+    <div class="searchrow"><input type="search" id="lfQ" placeholder="Sanatçı ve şarkı adı" autocomplete="off" enterkeyhint="search">
+      <button class="main" id="lfGo" style="flex:none;padding:10px 14px">Ara</button></div>
+    <div id="lfRes" style="margin-top:6px"></div>
+    <div class="row"><button id="lfClose">Vazgeç</button></div></div>`;
+  document.body.appendChild(m);
+  $('lfClose').onclick = () => m.classList.add('hidden');
+  $('lfGo').onclick = () => finderSearch();
+  $('lfQ').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('lfQ').blur(); finderSearch(); } });
+  return m;
+}
+function openLyricsFinder(song) {
+  finderSong = song;
+  const m = finder();
+  $('lfSong').textContent = song.title ? `"${song.title}" için sözü bul ve ekle. Seçtiğin sözler bu telefonda şarkının vokaliyle eşleştirilir (1-2 dakika).` : '';
+  $('lfQ').value = cleanTitle(song.title);
+  $('lfRes').innerHTML = '';
+  m.classList.remove('hidden');
+  if ($('lfQ').value) finderSearch();
+}
+let finderResults = [];
+async function finderSearch() {
+  const q = $('lfQ').value.trim(); if (!q) return;
+  $('lfRes').innerHTML = '<div class="spin">Aranıyor…</div>';
+  try {
+    const j = await api('/api/lyrics/search?' + new URLSearchParams({ q, cid: CID }));
+    finderResults = j.results || [];
+    $('lfRes').innerHTML = !finderResults.length ? '<div class="empty">Söz bulunamadı. Sanatçı ve şarkı adını değiştirip yeniden ara.</div>'
+      : finderResults.map((r, i) => `<div class="item"><div class="info" style="text-align:left">
+        <div class="t">${esc(r.artist)} – ${esc(r.track)}</div>
+        <div class="s">${r.synced ? '⏱ zamanlı' : '📝 zamansız'}${r.duration ? ' • ' + mmss(r.duration) : ''}${r.album ? ' • ' + esc(r.album) : ''}</div></div>
+        <div class="qbtn"><button class="main" data-i="${i}">Ekle</button></div></div>`).join('');
+    $('lfRes').querySelectorAll('[data-i]').forEach(b => b.onclick = () => { keepAwake(true); pickLyrics(finderSong, finderResults[+b.dataset.i]); });
+  } catch (err) { $('lfRes').innerHTML = `<div class="empty">Arama olmadı: ${esc(err.message)}</div>`; }
+}
+async function pickLyrics(song, r) {
+  $('lyrFind').classList.add('hidden');
+  const id = song.id;
+  const old = jobs.find(j => j.song.id === id);
+  if (old && ['wait', 'run', 'queued', 'refine'].includes(old.state)) { window.ktv?.toast?.('Bu şarkı zaten hazırlanıyor', true); return; }
+  let started = false;
+  const by = myName() || 'Biri';
+  try {
+    // TV: şarkı bu sözleri bekler (Başlat sözler gelince açılır)
+    await api(`/api/lyrics/hand?` + new URLSearchParams({ cid: CID, id, name: by }), { method: 'POST' });
+    started = true;
+    const qs = new URLSearchParams({ id, title: song.title || '', channel: song.channel || '', duration: song.duration || 0, lid: r.id });
+    const lyr = await api('/api/plyrics?' + qs);
+    if (!lyr.found || !lyr.lines?.length) throw new Error('seçilen söz dosyası alınamadı');
+    if (old) { jobs.splice(jobs.indexOf(old), 1); old.el.remove(); }
+    const s = { id, title: song.title || '', channel: song.channel || '', duration: song.duration || 0, thumb: song.thumb || '', singer: song.singer || '',
+      mode: 'end', lid: r.id, hand: by };
+    const job = addJob(s, 0, `Seçilen sözler (${lyr.artist} – ${lyr.track}) vokalle eşleştirilecek…`, 'queued');
+    job.lyrFile = lyr; job.lyr = { found: true, ...lyr };
+    saveJobs();
+    window.ktv?.toast?.('🔎 Sözler eşleştiriliyor: sayfa açık kalsın');
+    runQueue();
+  } catch (err) {
+    window.ktv?.toast?.('Söz eklenemedi: ' + err.message, true);
+    // TV şarkıyı boşuna beklemesin
+    if (started) api('/api/prepared/add', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, linesOnly: true, failed: true, why: err.message, lines: [], hand: by }) }).catch(() => {});
+  }
+}
+window.ktvLyrics = song => openLyricsFinder(song);
 
 async function refine(job) {
   const s = job.song;
@@ -668,6 +760,8 @@ async function refine(job) {
       job.lyr = lyr; job.voc = voc; job.sepInfo = 'vokal TV\'den'; job.onsets = null;
     } else throw new Error('sözler eşleştirilemedi: sayfa yeniden açıldı ve ayrılmış ses telefonda bulunamadı');
   }
+  // elle seçilen sözler ("🔎 Söz ara"): telefondaki kayıtta duran (bulunamamış) söz dosyasının yerine
+  if (s.hand && job.lyrFile?.lines?.length) job.lyr = { found: true, ...job.lyrFile };
   const lyr = job.lyr;
   const res = await whisperLines(job);
   if (!res) {
@@ -677,10 +771,11 @@ async function refine(job) {
   }
   const add = await api('/api/prepared/add', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: s.id, linesOnly: true, artist: lyr.artist || '', track: lyr.track || '', lines: res.lines, debug: job.debug ? JSON.stringify(job.debug) : '' })
+    body: JSON.stringify({ id: s.id, linesOnly: true, artist: lyr.artist || '', track: lyr.track || '', lines: res.lines, hand: s.hand || undefined, debug: job.debug ? JSON.stringify(job.debug) : '' })
   });
   const where = add.place === 0 ? 'TV\'de sırası geldi' : add.place > 0 ? `TV'de ${add.place}. sırada` : 'TV\'de çalındı';
-  show(job, `Hazır: ${where} · ${res.info} · ${job.sepInfo}` + (job.totalA ? ` · sıraya girme ${job.totalA} sn` : ''), 1, 'ok');
+  if (s.hand) show(job, `Hazır: sözler eklendi (${res.lines.length} satır) · ${where} · yönetici "senkron doğru" deyince bu şarkının sözü hep bu olur`, 1, 'ok');
+  else show(job, `Hazır: ${where} · ${res.info} · ${job.sepInfo}` + (job.totalA ? ` · sıraya girme ${job.totalA} sn` : ''), 1, 'ok');
   job.voc = null; job.db = null;
   window.ktv?.refresh?.();
 }
