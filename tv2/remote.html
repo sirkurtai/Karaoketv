@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="tr" data-api="10">
+<html lang="tr" data-api="11">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -142,6 +142,24 @@
   body.user .tabs, body.user #nowCard, body.user #pageQueue, body.user #pageLyrics, body.user #pageLib, body.user #updCard,
   body.user .adm, body.user .foot .upd { display:none !important; }
   body.unreg .tabs { display:none !important; }
+  /* 2.0.20: kayıt onayı ve canlı yayın */
+  #pendCard { border-color:rgba(24,224,255,.6); box-shadow:0 0 18px rgba(24,224,255,.2); }
+  .pend { display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid var(--line); }
+  .pend:last-child { border-bottom:0; }
+  .pend img, .pend .ph { width:56px; height:56px; border-radius:50%; object-fit:cover; flex:none; background:linear-gradient(135deg,#18e0ff,#ffc21a); display:flex; align-items:center; justify-content:center; font-size:22px; color:#02121a; }
+  .pend .nm { flex:1; min-width:0; font-weight:800; font-size:16px; word-break:break-word; }
+  .pend button { font-size:14px; padding:9px 10px; }
+  .cams .item img { width:128px; height:72px; }
+  .cams .on { color:#ff5a5a; font-weight:800; }
+  #camView { position:fixed; inset:0; background:#000; z-index:40; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:10px; gap:10px; }
+  #camView.hidden { display:none; }
+  #camBox { position:relative; width:100%; max-width:calc((100vh - 170px) * 16 / 9); aspect-ratio:16/9; background:#111; border-radius:10px; overflow:hidden; }
+  #camVid { width:100%; height:100%; object-fit:cover; display:block; }
+  #camVid.mirror { transform:scaleX(-1); }
+  #camState { font-size:17px; font-weight:800; text-align:center; color:#fff; }
+  #camState.live { color:#ff5a5a; }
+  #camHint { font-size:13px; color:var(--muted); text-align:center; min-height:16px; }
+  #camView .row { width:100%; max-width:420px; margin:0; }
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; z-index:20; padding:24px; }
   .modal .box { background:var(--card); border-radius:18px; padding:20px; max-width:360px; width:100%; text-align:center; }
   .modal .box p { color:var(--muted); font-size:14px; line-height:1.4; }
@@ -162,6 +180,7 @@
 
 <div class="modal hidden" id="regBox" style="z-index:30">
   <div class="box">
+    <div class="info bad hidden" id="regRej" style="margin:0 0 8px;font-size:14px">Kaydın yönetici tarafından onaylanmadı. İstersen bilgilerini yazıp yeniden gönderebilirsin.</div>
     <div style="font-weight:800;font-size:20px">Hoş geldin! 🎤</div>
     <p>Şarkı söylerken TV'de fotoğrafın ve adın görünecek. Önce fotoğrafını çek ve adını yaz.</p>
     <div class="regph" id="regPh" onclick="$('regIn').click()">📷</div>
@@ -170,6 +189,16 @@
     <div class="row"><button class="main go" id="regNextBtn" onclick="regNext()" disabled>Devam</button></div>
     <div class="info bad" id="regMsg"></div>
     <input type="file" id="regIn" accept="image/*" capture="user" class="hidden">
+  </div>
+</div>
+
+<div class="modal hidden" id="regWait" style="z-index:32">
+  <div class="box">
+    <div style="font-size:34px">⏳</div>
+    <div style="font-weight:800;font-size:19px;margin-top:4px">Yönetici onayı bekleniyor</div>
+    <div class="regph sm" id="regWaitPh"></div>
+    <div class="regname" id="regWaitName"></div>
+    <p>Kaydın yöneticiye gitti. Yönetici onaylayınca şarkı ekleyebilir, canlı yayın açabilirsin. Bu sayfayı kapatma.</p>
   </div>
 </div>
 
@@ -200,6 +229,12 @@
   <div class="s" id="updNotes" style="font-size:13px;color:#bfe9cf;margin:4px 0 8px"></div>
   <div class="row" style="margin-top:4px"><button class="main" id="updBtn" onclick="doUpdate()">⬆ Güncelle</button></div>
   <div class="info" id="updStatus" style="color:#bfe9cf"></div>
+</div>
+
+<div class="card hidden" id="pendCard">
+  <div class="sec"><span>🆕 Onay bekleyen kayıtlar</span></div>
+  <div class="info" style="text-align:left;margin:-2px 0 4px">Tanıdığın biriyse onayla. Onaylamadığın kişi şarkı ekleyemez, yayın açamaz.</div>
+  <div id="pendList"></div>
 </div>
 
 <div class="card hidden" id="meCard">
@@ -305,6 +340,20 @@
 <div class="card hidden" id="mineCard">
   <div class="sec"><span>🎵 TV sırasındaki şarkıların</span></div>
   <div id="mine"></div>
+</div>
+
+<div class="card hidden" id="camCard">
+  <div class="sec"><span>📹 Canlı yayın</span></div>
+  <div class="info" id="camNote" style="text-align:left;margin:-2px 0 6px">Telefonunun kamerasıyla şarkı söyleyeni TV'ye yayınla. Yönetici ekrana verince, şarkı çalarken sözlerin arkasında görünür. Ses gitmez, yalnızca görüntü.</div>
+  <div class="cams" id="camList"></div>
+  <div class="row" style="margin:6px 0 0"><button class="main" id="camStartBtn" onclick="camStart()">▶ Yayını başlat</button></div>
+</div>
+
+<div id="camView" class="hidden">
+  <div id="camState">Yayın açılıyor…</div>
+  <div id="camBox"><video id="camVid" autoplay muted playsinline></video></div>
+  <div id="camHint"></div>
+  <div class="row"><button onclick="camFlip()">🔄 Ön / arka kamera</button><button class="pink" onclick="camStop()">⏹ Durdur</button></div>
 </div>
 
 <div id="pageSearch">
@@ -490,6 +539,11 @@ function render(s) {
   document.body.classList.toggle('unreg', !reg);
   document.body.classList.toggle('user', reg && !me.admin);
   if (!reg) openReg(); else closeReg();
+  // 2.0.20: yeni kayıt yöneticinin onayını bekler; onaylanmayan yeniden kayıt olabilir
+  $('regRej').classList.toggle('hidden', !(!reg && me.rejected));
+  renderWait(s);
+  renderPending(s);
+  renderCams(s);
   if (reg && !me.admin && curTab !== 'S') tab('S');
   if (reg && me.name && !$('singer').value) $('singer').value = me.name;
   renderMe(s);
@@ -1341,6 +1395,157 @@ async function meRename() {
     render(s); toast('✓ ' + to);
   } catch (e) { toast(e.message, true); }
 }
+
+// ---- 2.0.20: kayıt onayı ----
+let waitKey = '';
+function renderWait(s) {
+  const me = s.me || {};
+  const wait = !!me.registered && !!me.waiting && !me.admin;
+  $('regWait').classList.toggle('hidden', !wait);
+  if (!wait) { waitKey = ''; return; }
+  if (waitKey === me.name) return;
+  waitKey = me.name;
+  $('regWaitName').textContent = me.name;
+  $('regWaitPh').innerHTML = `<img src="/api/photo?${new URLSearchParams({ singer: me.name, v: Date.now() })}" alt="" onerror="this.remove()">`;
+}
+let pendKey = '', pendSeen = new Set();
+function renderPending(s) {
+  const list = ((s.me && s.me.admin) && s.pendingMembers) || [];
+  $('pendCard').classList.toggle('hidden', !list.length);
+  for (const p of list) if (!pendSeen.has(p.cid)) { pendSeen.add(p.cid); toast('🆕 ' + p.name + ' kayıt oldu: onayını bekliyor'); }
+  const key = JSON.stringify(list);
+  if (key === pendKey) return;
+  pendKey = key;
+  $('pendList').innerHTML = list.map(p => `<div class="pend">
+    <img src="/api/photo?${new URLSearchParams({ singer: p.name, v: Date.now() })}" alt="" onerror="this.outerHTML='<span class=ph>👤</span>'">
+    <div class="nm">${esc(p.name)}</div>
+    <button class="pink" onclick="decideMember('${esc(p.cid)}',0,this)">✗ Reddet</button>
+    <button class="main" onclick="decideMember('${esc(p.cid)}',1,this)">✓ Onayla</button></div>`).join('');
+}
+async function decideMember(who, ok, b) {
+  if (b) b.disabled = true;
+  try { render(await api('/api/members/decide', { who, ok })); toast(ok ? '✓ Kayıt onaylandı' : 'Kayıt reddedildi'); }
+  catch (e) { toast(e.message, true); if (b) b.disabled = false; }
+}
+
+// ---- 2.0.20: canlı yayın ----
+// telefon kamerası (yalnızca görüntü) TV'ye resim resim gider: listede beklerken 3 saniyede bir küçük resim,
+// yönetici ekrana verip şarkı çalarken saniyede ~14 resim (960×540). TV en yenisini sözlerin arkasında gösterir.
+const cam = { on: false, stream: null, facing: 'user', timer: null, wake: null, canvas: document.createElement('canvas'), last: null, lastAt: 0 };
+let camsKey = '', camSeen = new Set(), camPicAt = {};
+function renderCams(s) {
+  const me = s.me || {};
+  const ok = me.registered !== false && !me.waiting;
+  const cams = (me.admin && s.cams) || [];
+  // yönetici: yayın açanlar listesi (yoksa kısa); kullanıcı: Yayını başlat
+  $('camCard').classList.toggle('hidden', !ok);
+  $('camNote').classList.toggle('hidden', !!me.admin);
+  $('camStartBtn').textContent = cam.on ? '📹 Yayın ekranına dön' : me.admin ? '▶ Bu telefondan yayın aç' : '▶ Yayını başlat';
+  for (const c of cams) if (!camSeen.has(c.cid) && c.cid !== CID) { camSeen.add(c.cid); toast('📹 ' + (c.name || 'Biri') + ' yayın açtı: ekrana verebilirsin'); }
+  const now = Date.now();
+  const key = JSON.stringify(cams.map(c => [c.cid, c.name, c.selected, c.live, !!c.frameAt])) + Math.floor(now / 3000);
+  if (key === camsKey) return;
+  camsKey = key;
+  $('camList').innerHTML = !me.admin ? '' : cams.length === 0 ? '<div class="info" style="text-align:left;margin:0">Şu an açık yayın yok. Biri yayın açınca burada görünür.</div>'
+    : cams.map(c => `<div class="item"><img src="${c.frameAt ? '/api/stream/pic?' + new URLSearchParams({ who: c.cid, cid: CID, t: Math.floor(now / 3000) }) : ''}" alt="">
+      <div class="info" style="text-align:left"><div class="t">📹 ${esc(c.name || 'İsimsiz')}${c.cid === CID ? ' (sen)' : ''}</div>
+      <div class="s">${c.live ? '<span class="on">🔴 TV\'de yayında</span>' : c.selected ? '📺 Ekranda: şarkı çalınca görünür' : 'Bekliyor'}</div>
+      <div class="acts">${c.selected ? `<button onclick="camSelect('')">Ekrandan kaldır</button>` : `<button class="main" onclick="camSelect('${esc(c.cid)}')">📺 Ekrana ver</button>`}</div></div></div>`).join('');
+}
+async function camSelect(who) {
+  try { render(await api('/api/stream/select', { who })); toast(who ? '📺 Yayın ekrana verildi' : 'Yayın ekrandan kaldırıldı'); }
+  catch (e) { toast(e.message, true); }
+}
+async function camOpen() {
+  if (cam.stream) cam.stream.getTracks().forEach(t => t.stop());
+  cam.stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+    video: { facingMode: cam.facing, width: { ideal: 1280 }, height: { ideal: 720 } } });
+  const v = $('camVid');
+  v.srcObject = cam.stream;
+  v.classList.toggle('mirror', cam.facing === 'user');
+  try { await v.play(); } catch (e) {}
+}
+async function camStart() {
+  if (cam.on) { $('camView').classList.remove('hidden'); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.isSecureContext) {
+    toast('Bu sayfada kamera açılamıyor: kumandayı TV\'deki QR ile yeniden aç', true); return;
+  }
+  $('camState').className = ''; $('camState').textContent = 'Kamera açılıyor…'; $('camHint').textContent = '';
+  $('camView').classList.remove('hidden');
+  try { await camOpen(); }
+  catch (e) {
+    $('camView').classList.add('hidden');
+    toast(/NotAllowed|Permission/i.test(e.name + e.message) ? 'Kameraya izin vermen gerekiyor' : 'Kamera açılamadı', true); return;
+  }
+  try { camShow(await api('/api/stream/start')); }
+  catch (e) { camStop(true); toast(e.message, true); return; }
+  cam.on = true;
+  try { if (navigator.wakeLock) cam.wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+  clearTimeout(cam.timer); camLoop();
+  if (state) renderCams(state);
+}
+async function camFlip() {
+  cam.facing = cam.facing === 'user' ? 'environment' : 'user';
+  try { await camOpen(); } catch (e) { toast('Diğer kamera açılamadı', true); }
+}
+async function camStop(quiet) {
+  cam.on = false; clearTimeout(cam.timer);
+  if (cam.stream) cam.stream.getTracks().forEach(t => t.stop());
+  cam.stream = null; $('camVid').srcObject = null;
+  try { if (cam.wake) await cam.wake.release(); } catch (e) {}
+  cam.wake = null;
+  $('camView').classList.add('hidden');
+  try { await api('/api/stream/stop'); } catch (e) {}
+  if (!quiet) toast('Yayın kapandı');
+  if (state) renderCams(state);
+}
+function camShow(j) {
+  const st = $('camState');
+  st.className = j.live ? 'live' : '';
+  st.textContent = j.live ? '🔴 TV\'de yayında' : j.selected ? '📺 Ekrana verildi: şarkı çalınca TV\'de görünür' : 'Yönetici onayı bekleniyor';
+  const v = $('camVid');
+  $('camHint').textContent = v.videoHeight > v.videoWidth ? 'Daha geniş görüntü için telefonu yan çevir' : (j.selected ? '' : 'Yönetici "Ekrana ver" deyince TV\'de görünür');
+}
+// kameranın görünen 16:9 kısmı (önizlemedeki gibi ortadan) JPEG olarak gider
+function camFrame(w, h) {
+  const v = $('camVid'), vw = v.videoWidth, vh = v.videoHeight;
+  if (!vw || !vh) return Promise.resolve(null);
+  let sw = vw, sh = Math.round(vw * 9 / 16);
+  if (sh > vh) { sh = vh; sw = Math.round(vh * 16 / 9); }
+  const c = cam.canvas; c.width = w; c.height = h;
+  c.getContext('2d').drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, w, h);
+  return new Promise(res => c.toBlob(res, 'image/jpeg', w > 600 ? 0.6 : 0.7));
+}
+async function camLoop() {
+  if (!cam.on) return;
+  let wait = 3000;
+  const t0 = Date.now();
+  try {
+    const track = cam.stream && cam.stream.getVideoTracks()[0];
+    if (!track || track.readyState === 'ended') { await camOpen(); wait = 300; }      // telefon kilitlenip açıldı
+    else {
+      const fast = !!(cam.last && cam.last.fast);
+      const blob = await camFrame(fast ? 960 : 480, fast ? 540 : 270);
+      if (!blob) wait = 300;
+      else {
+        const r = await fetch('/api/stream/frame?' + new URLSearchParams({ cid: CID }), { method: 'POST', body: blob, cache: 'no-store', headers: { 'Content-Type': 'image/jpeg' } });
+        let j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'Hata');
+        if (j.on === false) j = await api('/api/stream/start');                   // TV yayını unuttu (uzun ara): yeniden
+        cam.last = j; camShow(j);
+        wait = j.fast ? Math.max(0, 70 - (Date.now() - t0)) : j.selected ? 1000 : 3000;
+        if (!fast && j.fast) wait = 0;
+      }
+    }
+  } catch (e) { wait = 2000; $('camState').className = ''; $('camState').textContent = 'Bağlantı bekleniyor…'; }
+  if (cam.on) cam.timer = setTimeout(camLoop, wait);
+}
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || !cam.on) return;
+  try { if (navigator.wakeLock) cam.wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+  clearTimeout(cam.timer); camLoop();
+});
+window.ktvCam = cam;
 
 // kullanıcının TV sırasındaki şarkıları: kaçıncı sırada, sözü yoksa "Söz ara"; sırası gelince "Hazırım"
 const noLines = x => x && (x.lyr === 'none' || x.lyr === 'failed');
