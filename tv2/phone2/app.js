@@ -40,7 +40,7 @@ async function pollAssets() {
 
 // Telefon sayfasının sürümü (her yüklemede bir artar; tv2/phone2/version.txt ile aynı): kumanda sayfasının en
 // altındaki "Sürüm 2.0.14" yazısının sonuna eklenir, sayfa her saniye yazıyı yenilese de eklenmiş kalır.
-const PAGE = 'S10';
+const PAGE = 'S11';
 {
   const v = $('ver');
   if (v) {
@@ -67,17 +67,25 @@ const jobs = [];
 // Sayfa kapanıp açılsa da (ekran kilitlendi, Safari arka plana geçti, bellek doldu) işler kaybolmasın:
 // liste telefona yazılır, sayfa açılınca kaldığı yerden sürer. Yarıda kalan, durdurulan iş de listede kalır.
 const SAVE = 'ktv2-jobs';
+const ACTIVE = ['wait', 'run', 'queued', 'refine', 'error'];
 function saveJobs() {
-  try { localStorage.setItem(SAVE, JSON.stringify(jobs.filter(j => ['wait', 'run', 'queued', 'refine', 'error'].includes(j.state)).map(j => ({ song: j.song, tries: j.tries, stage: j.stage || '', state: j.state, msg: j.state === 'error' ? j.msg || '' : undefined })))); } catch { }
+  try { localStorage.setItem(SAVE, JSON.stringify(jobs.filter(j => ACTIVE.includes(j.state)).map(j => ({ song: j.song, tries: j.tries, stage: j.stage || '', state: j.state, msg: j.state === 'error' ? j.msg || '' : undefined, tk: j.takeover || undefined })))); } catch { }
+  beatSoon();
 }
-function addJob(song, tries = 0, note = '', state = 'wait') {
+function addJob(song, tries = 0, note = '', state = 'wait', takeover = null) {
   const el = document.createElement('div'); el.className = 'item';
   el.innerHTML = `<img src="${esc(song.thumb || ('https://i.ytimg.com/vi/' + song.id + '/mqdefault.jpg'))}" alt=""><div class="info"><div class="t">${esc(song.title)}</div><div class="s st">Bekliyor</div><div class="jbar"><i></i></div>` +
     `<div class="jact hidden" style="display:flex;gap:8px;margin-top:8px"><button class="main" style="font-size:14px;padding:8px 12px">↻ Tekrar dene</button><button style="font-size:14px;padding:8px 12px">✕ Kaldır</button></div></div>`;
   $('jobs').prepend(el);
   $('prepCard').classList.remove('hidden');
-  const job = { song, state, el, tries };
-  jobs.push(job);
+  const job = { song, state, el, tries, takeover };
+  // devralınan iş öne: o şarkı daha önce istenmişti
+  if (takeover) jobs.unshift(job); else jobs.push(job);
+  if (takeover) {
+    const tag = document.createElement('div'); tag.className = 's'; tag.style.cssText = 'color:var(--acc2);font-size:13px';
+    tag.textContent = `📲 Devraldın · başlatan: ${takeover.fromWho || 'başka bir telefon'}` + (song.forWho && song.forWho !== takeover.fromWho ? ` · isteyen: ${song.forWho}` : '');
+    el.querySelector('.t').after(tag);
+  }
   const [retry, drop] = el.querySelectorAll('.jact button');
   retry.onclick = () => {
     if (job.state !== 'error') return;
@@ -87,6 +95,7 @@ function addJob(song, tries = 0, note = '', state = 'wait') {
   };
   drop.onclick = () => {
     if (job.state === 'run' || job.state === 'refine') return;
+    if (job.state === 'taken') { jobs.splice(jobs.indexOf(job), 1); el.remove(); if (!jobs.length) $('prepCard').classList.add('hidden'); return; }
     jobs.splice(jobs.indexOf(job), 1); el.remove(); prepDel(song.id); saveJobs();
     if (!jobs.length) $('prepCard').classList.add('hidden');
   };
@@ -120,7 +129,7 @@ function show(job, text, p = null, cls = 'dim', stage = null) {
     };
     st.after(a);
   }
-  if (p != null) job.el.querySelector('.jbar i').style.width = Math.round(100 * Math.min(1, Math.max(0, p))) + '%';
+  if (p != null) { job.p = Math.min(1, Math.max(0, p)); job.el.querySelector('.jbar i').style.width = Math.round(100 * job.p) + '%'; }
 }
 
 let running = false, wake = null, wakeFail = '';
@@ -171,6 +180,126 @@ document.addEventListener('visibilitychange', () => {
 });
 setInterval(() => { const j = jobs.find(x => x.state === 'run' || x.state === 'refine'); if (j && j.text && j.el.querySelector('.st').classList.contains('dim')) show(j, j.text); }, 1000);
 
+// ---------------------------------------------------------------- telefonlar arasında iş paylaşımı (TV 2.0.18)
+// Sayfa birkaç saniyede bir TV'ye ne hazırladığını söyler. Yönetici bütün telefonlarınkini görür, diğerleri yalnızca
+// kendininkini. Bir telefon 1 dakika susarsa (ekran kilitlendi, Safari kapandı, şarj bitti) yöneticinin telefonu işi
+// kendiliğinden devralır; sözlerin eşleştirilmesi o telefonun bitirdiği son parçadan sürer.
+// Yönetici "📲 Ben hazırlayayım" ile istediği işi hemen de devralabilir. İşi devredilen telefon durur.
+let beatBusy = false, beatTimer = null, beatAgain = false, others = [], tvPrep = false, claiming = new Set();
+const myName = () => { try { return (localStorage.getItem('singer') || '').trim().slice(0, 40); } catch { return ''; } };
+const amAdmin = () => !!window.ktv?.state?.()?.me?.admin;
+function beatSoon() { clearTimeout(beatTimer); beatTimer = setTimeout(beatNow, 300); }
+async function beatNow() {
+  if (beatBusy) { beatAgain = true; return; }
+  beatBusy = true; clearTimeout(beatTimer);
+  try {
+    const list = jobs.filter(j => ACTIVE.includes(j.state)).map(j => {
+      const o = { id: j.song.id, state: j.state, p: Math.round(100 * (j.p || 0)), text: j.text || '',
+        song: { title: j.song.title, channel: j.song.channel, duration: j.song.duration || 0, thumb: j.song.thumb || '', singer: j.song.singer || '', mode: j.song.mode || 'end', lid: j.song.lid || 0, forCid: j.song.forCid || '', forWho: j.song.forWho || '' } };
+      if (j.lyr?.found && j.lyr.lines?.length && !j.lyrSent) o.lyr = { artist: j.lyr.artist || '', track: j.lyr.track || '', lines: j.lyr.lines };
+      return o;
+    });
+    const r = await api('/api/prep/beat?cid=' + encodeURIComponent(CID), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: myName(), jobs: list }) });
+    tvPrep = true;
+    for (const o of list) if (o.lyr) { const j = jobs.find(x => x.song.id === o.id); if (j) j.lyrSent = true; }
+    for (const t of r.taken || []) { const j = jobs.find(x => x.song.id === t.id && ACTIVE.includes(x.state)); if (j) takenAway(j, t.by, t.done); }
+    for (const id of r.done || []) { const j = jobs.find(x => x.song.id === id && (x.state === 'queued')); if (j) { j.state = 'done'; j.voc = null; show(j, 'Hazır: sözler TV\'ye ulaştı', 1, 'ok'); prepDel(id); saveJobs(); } }
+    others = r.jobs || [];
+    renderOthers();
+    autoTakeOver();
+  } catch { /* eski TV (2.0.17 ve öncesi) bunu bilmez: paylaşım olmadan sürer */ }
+  finally {
+    beatBusy = false;
+    if (beatAgain) { beatAgain = false; beatTimer = setTimeout(beatNow, 300); }
+    else beatTimer = setTimeout(beatNow, document.visibilityState === 'visible' ? 5000 : 15000);
+  }
+}
+
+// Bu telefonun işi başka telefona (yöneticiye) geçti: burada durur
+let stopCur = null;
+function takenAway(job, by, finished) {
+  const wasRunning = job.state === 'run' || job.state === 'refine';
+  job.state = 'taken'; job.cancelled = true; job.voc = null;
+  job.takenBy = by || 'Yönetici';
+  if (wasRunning) stopCur?.();
+  job.el.querySelector('.jact').classList.add('hidden');
+  show(job, finished ? `Hazır: ${job.takenBy} hazırladı` : `📲 ${job.takenBy} devraldı, hazırlık onun telefonunda sürüyor`, finished ? 1 : null, finished ? 'ok' : 'dim');
+  prepDel(job.song.id);
+  saveJobs();
+}
+const isTaken = err => err && err.message === 'TAKEN';
+const chk = job => { if (job.cancelled) throw new Error('TAKEN'); };
+
+// Yönetici: diğer telefonların işleri. Diğerleri: kendi isteği olup yöneticiye geçen işler.
+function renderOthers() {
+  const admin = amAdmin();
+  // kendi isteğim yöneticide sürüyor: satırımda ilerlemesi görünür; bitince "hazır"
+  for (const j of jobs.filter(x => x.state === 'taken')) {
+    const o = others.find(x => x.id === j.song.id && x.cid !== CID);
+    if (o) show(j, `📲 ${j.takenBy} devraldı: ${o.text || 'hazırlanıyor'}`, o.p / 100);
+    else { j.state = 'done'; show(j, `Hazır: ${j.takenBy} hazırladı`, 1, 'ok'); }
+  }
+  let box = $('otherJobs');
+  const list = admin ? others.filter(o => o.cid !== CID) : [];
+  if (!list.length) { if (box) box.remove(); if (!jobs.length) $('prepCard').classList.add('hidden'); return; }
+  if (!box) {
+    if (!$('otherCss')) {
+      // kendi işlerimin listesiyle (#jobs) aynı görünüm
+      const st = document.createElement('style'); st.id = 'otherCss';
+      st.textContent = '#otherJobs .info{text-align:left;margin-top:0;font-size:14px;color:var(--text);min-height:0}#otherJobs .s{white-space:normal}' +
+        '#otherJobs .s.dim{color:var(--muted)}#otherJobs .s.bad{color:#ff6b6b}';
+      document.head.appendChild(st);
+    }
+    box = document.createElement('div'); box.id = 'otherJobs';
+    box.innerHTML = '<div class="sec" style="margin-top:10px"><span>👥 Diğer telefonlarda hazırlananlar</span></div><div class="lst"></div>';
+    $('prepCard').appendChild(box);
+  }
+  $('prepCard').classList.remove('hidden');
+  const key = JSON.stringify(list.map(o => [o.id, o.state, o.p, o.text, o.who, o.silentSec >= 15, o.stale]));
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.querySelector('.lst').innerHTML = list.map(o => {
+    const s = o.song || {}, who = o.who || 'bir telefon';
+    const quiet = o.stale ? `<div class="s bad">⚠ Bu telefondan ${Math.round(o.silentSec / 60) || 1} dakikadır haber yok: sen devralıyorsun</div>`
+      : o.silentSec >= 15 ? `<div class="s bad">⚠ Bu telefondan ${o.silentSec} sn'dir haber yok (1 dakika olursa sen devralırsın)</div>` : '';
+    const st = o.state === 'error' ? `<div class="s bad">Durdu: ${esc(o.text)}</div>` : `<div class="s dim">${esc(o.text || 'Bekliyor')}</div>`;
+    return `<div class="item"><img src="${esc(s.thumb || ('https://i.ytimg.com/vi/' + o.id + '/mqdefault.jpg'))}" alt=""><div class="info">` +
+      `<div class="t">${esc(s.title || o.id)}</div><div class="s">📱 ${esc(who)}${s.singer ? ' · 🎤 ' + esc(s.singer) : ''}</div>${st}${quiet}` +
+      `<div class="jbar"><i style="width:${o.p || 0}%"></i></div>` +
+      `<div style="margin-top:8px"><button class="main" style="font-size:14px;padding:8px 12px" data-take="${esc(o.id)}">📲 Ben hazırlayayım</button></div></div></div>`;
+  }).join('');
+  box.querySelectorAll('[data-take]').forEach(b => b.onclick = () => {
+    const o = others.find(x => x.id === b.dataset.take); if (!o) return;
+    if (!confirm(`"${o.song?.title || o.id}" şu an başka bir telefonda hazırlanıyor (📱 ${o.who || 'isimsiz'}).\nSen devralırsan o telefon durur, iş senin telefonunda sürer.\nDevralınsın mı?`)) return;
+    keepAwake(true);   // dokunuşun içinde: ekranı açık tutma izni
+    takeOver(o);
+  });
+}
+
+// Yönetici sayfası açık ve öndeyse 1 dakikadır susan telefonun işi kendiliğinden devralınır
+function autoTakeOver() {
+  if (!amAdmin() || document.visibilityState !== 'visible') return;
+  for (const o of others) if (o.cid !== CID && o.stale && o.state !== 'error') takeOver(o, true);
+}
+
+async function takeOver(o, auto = false) {
+  if (claiming.has(o.id) || jobs.some(j => j.song.id === o.id && ACTIVE.includes(j.state))) return;
+  claiming.add(o.id);
+  try {
+    const r = await api(`/api/prep/claim?cid=${encodeURIComponent(CID)}&id=${encodeURIComponent(o.id)}&name=${encodeURIComponent(myName())}`, { method: 'POST' });
+    const s = r.song || o.song || {};
+    const song = { id: r.id, title: s.title, channel: s.channel, duration: s.duration || 0, thumb: s.thumb, singer: s.singer || '', mode: s.mode || 'end', lid: s.lid || 0, forCid: r.forCid || '', forWho: r.forWho || '' };
+    const tk = { fromWho: r.takenFromWho || o.who || '', phase: r.phase };
+    const job = addJob(song, 0, r.phase === 'B' ? 'Devralındı: sözler eşleştirilecek…' : 'Devralındı: hazırlanacak…', r.phase === 'B' ? 'queued' : 'wait', tk);
+    if (r.lyr) { job.lyrFile = r.lyr; job.lyrSent = true; }
+    job.ckpt = r.ckpt || null;
+    window.ktv?.toast?.(`📲 "${song.title}" artık senin telefonunda hazırlanıyor` + (auto ? ' (öbür telefondan 1 dakikadır haber yoktu)' : ''));
+    others = others.filter(x => x.id !== o.id); renderOthers();
+    runQueue();
+  } catch (err) { window.ktv?.toast?.('Devralınamadı: ' + err.message, true); }
+  finally { claiming.delete(o.id); }
+}
+
 // Önce bütün şarkılar hızlıca hazırlanıp TV sırasına girer (indirme + vokal ayırma + gönderme,
 // sözler dosyadaki zamanlarla şarkıcının cümle başlarına oturtulmuş olarak). Sözleri Whisper ile
 // iyileştirme ondan sonra, çalan / sıradaki şarkı önce olmak üzere yapılır ve TV'ye sonradan gider.
@@ -179,6 +308,7 @@ async function runQueue() {
   running = true; keepAwake(true);
   try {
     for (;;) {
+      await beatNow().catch(() => { });   // bu arada iş başka telefona geçtiyse burada öğrenilir
       let job = jobs.find(j => j.state === 'wait'), phase = 'A';
       if (!job) {
         const t = tv(), order = [t.current?.id, ...t.queue.map(x => x.id)];
@@ -196,6 +326,7 @@ async function runQueue() {
         job.tries = 0;
         setTimeout(() => window.ktv?.libraryChanged?.(), 20000);   // TV şarkıyı arşive yazınca listede görünsün
       } catch (err) {
+        if (isTaken(err) || job.state === 'taken') { asrReset(); continue; }
         fail(job, 'Olmadı: ' + err.message); console.error(err);
         if (phase === 'B') tellLyricsFailed(job, err.message);   // şarkı TV sırasında: sözsüz kaldığını bilsin
       }
@@ -208,12 +339,13 @@ async function runQueue() {
 function sepRun(pcm, rate, onProgress, save = null, vocalOnly = false) {
   return new Promise((ok, no) => {
     const w = new Worker('/app/sepworker.js', { type: 'module' });
+    stopCur = () => { w.terminate(); no(new Error('TAKEN')); };
     w.onmessage = e => {
       const d = e.data;
       if (d.type === 'progress') onProgress(d);
-      else { w.terminate(); d.type === 'done' ? ok(d) : no(new Error(d.message)); }
+      else { stopCur = null; w.terminate(); d.type === 'done' ? ok(d) : no(new Error(d.message)); }
     };
-    w.onerror = e => { w.terminate(); no(new Error(e.message || 'ayırma işçisi açılamadı')); };
+    w.onerror = e => { stopCur = null; w.terminate(); no(new Error(e.message || 'ayırma işçisi açılamadı')); };
     w.postMessage({ pcm, rate, save, vocalOnly }, [pcm]);
   });
 }
@@ -222,8 +354,9 @@ let asrW = null, asrReady = false;
 function asrAsk(msg, onProgress) {
   if (!asrW) { asrW = new Worker('/app/asrworker.js', { type: 'module' }); asrReady = false; }
   return new Promise((ok, no) => {
-    asrW.onmessage = e => { const d = e.data; if (d.type === 'progress') onProgress?.(d); else if (d.type === 'error') no(new Error(d.message)); else ok(d); };
-    asrW.onerror = e => no(new Error(e.message || 'okuma işçisi açılamadı'));
+    stopCur = () => { asrReset(); no(new Error('TAKEN')); };
+    asrW.onmessage = e => { const d = e.data; if (d.type === 'progress' || d.type === 'ckpt') onProgress?.(d); else if (d.type === 'error') { stopCur = null; no(new Error(d.message)); } else { stopCur = null; ok(d); } };
+    asrW.onerror = e => { stopCur = null; no(new Error(e.message || 'okuma işçisi açılamadı')); };
     asrW.postMessage(msg, msg.audio ? [msg.audio.buffer] : []);
   });
 }
@@ -274,10 +407,11 @@ const putMeta = (id, m) => prepPut(id, 'meta', JSON.stringify(m));
 function upload(job, id, body) {
   return new Promise((ok, no) => {
     const x = new XMLHttpRequest();
+    stopCur = () => { x.abort(); no(new Error('TAKEN')); };
     x.open('PUT', '/api/prepared/upload?id=' + id);
     x.upload.onprogress = e => show(job, `Ses TV'ye gönderiliyor: %${Math.round(100 * e.loaded / (e.total || 1))}`, 0.4 + 0.05 * e.loaded / (e.total || 1), 'dim', 'upload');
-    x.onload = () => x.status === 200 ? ok() : no(new Error('gönderilemedi ' + x.status));
-    x.onerror = () => no(new Error('ses TV\'ye gönderilemedi (bağlantı koptu)'));
+    x.onload = () => { stopCur = null; x.status === 200 ? ok() : no(new Error('gönderilemedi ' + x.status)); };
+    x.onerror = () => { stopCur = null; no(new Error('ses TV\'ye gönderilemedi (bağlantı koptu)')); };
     x.send(body);
   });
 }
@@ -292,7 +426,8 @@ async function prepare(job) {
   if (tvCaps.library) {
     const h = await api('/api/library/has?id=' + encodeURIComponent(s.id)).catch(() => ({}));
     if (h.has) {
-      const add = await api('/api/library/queue?' + new URLSearchParams({ id: s.id, singer: s.singer || '', mode: s.mode || 'end', force: 1, cid: CID }), { method: 'POST' });
+      chk(job);
+      const add = await api('/api/library/queue?' + new URLSearchParams({ id: s.id, singer: s.singer || '', mode: s.mode || 'end', force: 1, cid: s.forCid || CID }), { method: 'POST' });
       job.lyr = null; job.sameRec = true; job.place = add.added;
       const where = add.added === 0 ? 'TV\'de sırası geldi' : `TV'de ${add.added}. sırada`;
       show(job, `Hazır: ${where} · 📚 arşivden (vokal ayırma ve sözler daha önce yapılmıştı) · ${Math.round((performance.now() - t0) / 1000)} sn`, 1, 'ok');
@@ -317,6 +452,7 @@ async function prepare(job) {
     await api('/api/fetch?' + qs, { method: 'POST' });
     lyricsP = api('/api/plyrics?' + qs).catch(() => ({ found: false }));
     for (;;) {
+      chk(job);
       const st = await api('/api/fetch?id=' + s.id);
       if (st.state === 'done') break;
       if (st.state === 'error') throw new Error('TV indiremedi: ' + st.message);
@@ -327,6 +463,7 @@ async function prepare(job) {
     if (!r.ok) throw new Error('ses alınamadı ' + r.status);
     const rate = +r.headers.get('X-Rate') || 44100;
     const pcm = await r.arrayBuffer();
+    chk(job);
 
     // 2. vokal ayırma (ayrı işçide; bitince bellek boşalır)
     show(job, 'Vokal ayrılıyor…', 0.2, 'dim', 'separate');
@@ -334,6 +471,7 @@ async function prepare(job) {
     // TV 2.0.15+: yalnızca vokal gönderilir (TV müziği "şarkı − vokal" diye kendisi çıkarır: yarı boyut, yarı bellek)
     const sep = await sepRun(pcm, rate, d => show(job, d.stage === 'model' ? `Ayırma modeli TV'den geliyor (ilk sefer): %${Math.round(d.p * 100)}` : `Vokal ayrılıyor: %${Math.round(d.p * 100)}`, 0.2 + 0.18 * d.p),
       { cache: PREP, key: new URL(pkey(s.id, 'wav'), location.href).href }, tvCaps.vocalOnly);
+    chk(job);
     voc16 = sep.voc16; wav = sep.saved ? null : sep.wav;
     meta = { songMs: sep.songMs, energy: Array.from(sep.energy, x => +x.toPrecision(4)), sepInfo: `ayırma ${(sep.sepMs / 1000).toFixed(1)} sn (${sep.device === 'webgpu' ? 'ekran kartı' : 'işlemci'})`, uploaded: false, added: false };
     // telefona yaz: sayfa kapanırsa buradan sürer (gönderilecek ses işçi tarafından zaten diske yazıldı)
@@ -347,6 +485,7 @@ async function prepare(job) {
     let body = wav;
     if (!body) { const wr = await prepGet(s.id, 'wav'); if (wr) body = await wr.blob(); }
     if (!body) throw new Error('ayrılan ses bulunamadı');
+    chk(job);
     show(job, 'Ses TV\'ye gönderiliyor…', 0.4, 'dim', 'upload');
     await upload(job, s.id, body);
     body = null; wav = null;
@@ -355,6 +494,7 @@ async function prepare(job) {
 
   // 4. sözler
   const lyr = await lyricsP;
+  chk(job);
   job.lyr = lyr; job.voc = voc16; job.songMs = meta.songMs; job.sepInfo = meta.sepInfo;
   if (lyr.found && lyr.lines?.length) {
     const { db } = regions(job.voc);
@@ -382,7 +522,7 @@ async function prepare(job) {
     return;
   }
   const addBody = JSON.stringify({
-    id: s.id, title: s.title, channel: s.channel, duration: s.duration || 0, singer: s.singer || '', mode: s.mode || 'end', cid: CID, lid: s.lid || 0,
+    id: s.id, title: s.title, channel: s.channel, duration: s.duration || 0, singer: s.singer || '', mode: s.mode || 'end', cid: s.forCid || CID, lid: s.lid || 0,
     rate: 44100, songMs: meta.songMs, artist: lyr.artist || '', track: lyr.track || '', lines,
     lyricsPending: !!(lyr.found && lyr.lines?.length) && !res,
     energy: meta.energy, debug: job.debug ? JSON.stringify(job.debug) : ''
@@ -433,13 +573,17 @@ async function whisperLines(job, title = 'Sözler vokalle eşleştiriliyor') {
   const lyr = job.lyr, voc = job.voc;
   show(job, 'Kelime okuyucu açılıyor…', 0.52, 'dim', 'asr-load');
   try { await asrAsk({ type: 'load' }); }
-  catch (err) { asrReset(); throw new Error('kelime okuyucu: ' + err.message); }
+  catch (err) { asrReset(); if (isTaken(err)) throw err; throw new Error('kelime okuyucu: ' + err.message); }
+  chk(job);
   const { db } = regions(voc);
   const onsets = job.onsets || phraseOnsets(db).onsets;
   const ta = performance.now();
-  show(job, `${title}: %0`, 0.55, 'dim', 'asr-align');
+  // başka telefonun (ya da bu sayfanın önceki açılışının) bitirdiği parçalar: oradan sürer
+  const ck = job.ckpt && job.ckpt.n === lyr.lines.filter(l => l[1] && l[1].trim()).length ? job.ckpt : null;
+  let lastFrac = ck ? ck.frac || 0 : 0;
+  show(job, ck ? `${title}: kaldığı yerden sürüyor (%${Math.round(100 * lastFrac)})` : `${title}: %0`, 0.55 + 0.44 * lastFrac, 'dim', 'asr-align');
   // 2 dakika (yalnızca sayfanın gerçekten çalıştığı süre) hiç ilerleme olmazsa Whisper bu telefonda çok yavaş demektir
-  let active = 0, tick = performance.now(), guard, lastFrac = 0;
+  let active = 0, tick = performance.now(), guard;
   const slow = new Promise((_, no) => { guard = setInterval(() => {
     const now = performance.now(), gap = now - tick; tick = now;
     if (gap < 3000 && document.visibilityState === 'visible') active += gap;
@@ -447,13 +591,18 @@ async function whisperLines(job, title = 'Sözler vokalle eşleştiriliyor') {
   }, 1000); });
   let al;
   try {
-    al = await Promise.race([asrAsk({ type: 'salign', voc: voc.slice(), lines: lyr.lines, onsets, db: Array.from(db), lang: langOf(lyr.lines) },
-      d => { if (d.frac != null && d.frac > lastFrac) { lastFrac = d.frac; active = 0; show(job, `${title}: %${Math.round(100 * d.frac)}`, 0.55 + 0.44 * d.frac); tellProgress(job, d.frac); } }), slow]);
+    al = await Promise.race([asrAsk({ type: 'salign', voc: voc.slice(), lines: lyr.lines, onsets, db: Array.from(db), lang: langOf(lyr.lines), resume: ck },
+      d => {
+        if (d.type === 'ckpt') { tellCheckpoint(job, d.ck); return; }
+        if (d.frac != null && d.frac > lastFrac) { lastFrac = d.frac; active = 0; show(job, `${title}: %${Math.round(100 * d.frac)}`, 0.55 + 0.44 * d.frac); tellProgress(job, d.frac); }
+      }), slow]);
   } catch (err) {
     clearInterval(guard); asrReset();
+    if (isTaken(err)) throw err;
     if (err.message === 'slow') { job.slowAt = Math.round(100 * lastFrac); return null; }
     throw new Error('sözleri sesle eşleştirme: ' + err.message);
   }
+  chk(job);
   clearInterval(guard);
   asrReset();   // okuyucu kapanır: bellek boşalır
   // [ms, metin, nasıl]  nasıl: 'hiz' sesle eşleşti, 'ara' duyulamadı, komşularının arasına kondu
@@ -462,6 +611,7 @@ async function whisperLines(job, title = 'Sözler vokalle eşleştiriliyor') {
   // söz kaydı: her parçada verilen karar (sorun olursa bu dosya gönderilir)
   job.debug = { v: 3, at: new Date().toISOString(), song: job.song, file: { artist: lyr.artist, track: lyr.track, lines: lyr.lines }, align: al.logs, lines: al.lines, ms: Math.round(al.ms) };
   const nH = lines.filter(l => l[2] === 'hiz').length, nA = lines.length - nH;
+  if (ck) job.debug.resumedAt = { tc: ck.tc, line: ck.p };
   const info = !lines.length ? 'sözler bu kayıtta bulunamadı (söz dosyası başka bir şarkıya ait olabilir)'
     : `${lines.length} satır yerleşti: ${nH} satır sesle eşleşti` + (nA ? `, ${nA} satır duyulamadı, sırasıyla arasına kondu` : '') +
       ` · ilk satır ${mmss(lines[0][0] / 1000)} · sözler ${Math.round((performance.now() - ta) / 1000)} sn`;
@@ -476,6 +626,12 @@ function tellProgress(job, frac) {
   api('/api/prepared/add', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id: job.song.id, progressOnly: true, p: Math.round(100 * frac) }) }).catch(() => {});
 }
+// Sözlerin eşleştirilmesinde bitirilen son parça TV'ye yazılır: telefon durursa yönetici buradan sürdürür
+function tellCheckpoint(job, ck) {
+  job.ckpt = ck;
+  api(`/api/prep/ckpt?cid=${encodeURIComponent(CID)}&id=${encodeURIComponent(job.song.id)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ck }) })
+    .catch(err => { if (/başka bir telefon/.test(err.message) && !job.cancelled) takenAway(job, 'Yönetici'); });
+}
 // Sözler eşleştirilemedi: TV şarkıyı sonsuza dek beklemesin (yönetici "sözsüz başlatılsın mı?" diye sorulur)
 function tellLyricsFailed(job, why) {
   return api('/api/prepared/add', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -484,11 +640,33 @@ function tellLyricsFailed(job, why) {
 
 async function refine(job) {
   const s = job.song;
+  // TV'deki son durum: önceki telefonun (ya da bu sayfanın kapanmadan önce) bitirdiği parçalar
+  if (tvPrep) {
+    try { const r = await api(`/api/prep/job?cid=${encodeURIComponent(CID)}&id=${encodeURIComponent(s.id)}`); if (r.ckpt) job.ckpt = r.ckpt; if (r.lyr && !job.lyrFile) job.lyrFile = r.lyr; }
+    catch (err) { if (/başka bir telefon/.test(err.message)) throw new Error('TAKEN'); }
+  }
   if (!job.lyr || !job.voc) {
     // sayfa yeniden açılmıştı: ayrılmış vokal ve söz dosyası telefondaki kayıttan
     const meta = await prepMeta(s.id), vr = meta && await prepGet(s.id, 'voc');
-    if (!meta || !vr || !meta.lyr) throw new Error('sözler eşleştirilemedi: sayfa yeniden açıldı ve ayrılmış ses telefonda bulunamadı');
-    job.lyr = meta.lyr; job.voc = new Float32Array(await vr.arrayBuffer()); job.sepInfo = meta.sepInfo; job.totalA = meta.totalA; job.onsets = null;
+    if (meta && vr && meta.lyr) {
+      job.lyr = meta.lyr; job.voc = new Float32Array(await vr.arrayBuffer()); job.sepInfo = meta.sepInfo; job.totalA = meta.totalA; job.onsets = null;
+    } else if (job.takeover || tvPrep) {
+      // başka telefondan devralındı (ya da kayıt silinmiş): vokal TV'den gelir (şarkı TV'de hazır), söz dosyası da
+      show(job, 'Vokal TV\'den alınıyor…', 0.5, 'dim', 'asr-load');
+      const r = await fetch(`/api/prep/voc16?cid=${encodeURIComponent(CID)}&id=${encodeURIComponent(s.id)}`, { cache: 'no-store' });
+      if (!r.ok) { let m = r.status; try { m = (await r.json()).error || m; } catch { } throw new Error(/başka bir telefon/.test(m) ? 'TAKEN' : 'vokal TV\'den alınamadı: ' + m); }
+      const i16 = new Int16Array(await r.arrayBuffer());
+      const voc = new Float32Array(i16.length); for (let i = 0; i < i16.length; i++) voc[i] = i16[i] / 32768;
+      chk(job);
+      let lyr = job.lyrFile ? { found: true, ...job.lyrFile } : null;
+      if (!lyr?.lines?.length) {
+        const qs = `id=${s.id}&title=${encodeURIComponent(s.title)}&channel=${encodeURIComponent(s.channel || '')}&duration=${s.duration || 0}&lid=${s.lid || 0}`;
+        lyr = await api('/api/plyrics?' + qs).catch(() => ({ found: false }));
+        job.ckpt = null;   // başka söz dosyası olabilir: önceki parçalara güvenilmez
+      }
+      if (!lyr.found || !lyr.lines?.length) throw new Error('söz dosyası bulunamadı');
+      job.lyr = lyr; job.voc = voc; job.sepInfo = 'vokal TV\'den'; job.onsets = null;
+    } else throw new Error('sözler eşleştirilemedi: sayfa yeniden açıldı ve ayrılmış ses telefonda bulunamadı');
   }
   const lyr = job.lyr;
   const res = await whisperLines(job);
@@ -502,7 +680,7 @@ async function refine(job) {
     body: JSON.stringify({ id: s.id, linesOnly: true, artist: lyr.artist || '', track: lyr.track || '', lines: res.lines, debug: job.debug ? JSON.stringify(job.debug) : '' })
   });
   const where = add.place === 0 ? 'TV\'de sırası geldi' : add.place > 0 ? `TV'de ${add.place}. sırada` : 'TV\'de çalındı';
-  show(job, `Hazır: ${where} · ${res.info} · ${job.sepInfo} · sıraya girme ${job.totalA} sn`, 1, 'ok');
+  show(job, `Hazır: ${where} · ${res.info} · ${job.sepInfo}` + (job.totalA ? ` · sıraya girme ${job.totalA} sn` : ''), 1, 'ok');
   job.voc = null; job.db = null;
   window.ktv?.refresh?.();
 }
@@ -513,13 +691,13 @@ try {
   const saved = JSON.parse(localStorage.getItem(SAVE) || '[]');
   let resume = false;
   for (const j of saved) {
-    if (j.state === 'error') fail(addJob(j.song, j.tries, '', 'error'), j.msg || 'Yarıda kaldı.');
+    if (j.state === 'error') fail(addJob(j.song, j.tries, '', 'error', j.tk), j.msg || 'Yarıda kaldı.');
     else if (j.tries >= 3) {
-      fail(addJob(j.song, j.tries, '', 'error'), `Durduruldu: iş ${j.tries} kez yarıda kaldı (${STAGE[j.stage] || j.stage || 'hazırlık'} sırasında). Ekran kapandı ya da Safari arka plana geçti. Telefonun Otomatik Kilit'ini "Asla" yapıp Tekrar dene.`);
+      fail(addJob(j.song, j.tries, '', 'error', j.tk), `Durduruldu: iş ${j.tries} kez yarıda kaldı (${STAGE[j.stage] || j.stage || 'hazırlık'} sırasında). Ekran kapandı ya da Safari arka plana geçti. Telefonun Otomatik Kilit'ini "Asla" yapıp Tekrar dene.`);
     } else if (j.state === 'queued' || j.state === 'refine') {
       // şarkı TV sırasında; sözler eşleştirilecek (ayrılmış vokal telefonda kayıtlı)
-      addJob(j.song, j.tries, 'Sayfa yeniden açıldı: sözler eşleştirilecek…', 'queued'); resume = true;
-    } else addJob(j.song, j.tries, 'Sayfa yeniden açıldı (ekran kapanmış ya da Safari arka plana geçmiş olabilir), kaldığı yerden sürüyor…');
+      addJob(j.song, j.tries, 'Sayfa yeniden açıldı: sözler eşleştirilecek…', 'queued', j.tk); resume = true;
+    } else addJob(j.song, j.tries, 'Sayfa yeniden açıldı (ekran kapanmış ya da Safari arka plana geçmiş olabilir), kaldığı yerden sürüyor…', 'wait', j.tk);
   }
   // listede olmayan şarkıların telefondaki kayıtları silinir
   caches.open(PREP).then(async c => {
@@ -530,5 +708,6 @@ try {
 } catch { }
 setTimeout(prefetchModels, 1500);
 pollAssets();
+beatNow();
 if (jobs.length) $('prepCard').classList.remove('hidden');
 

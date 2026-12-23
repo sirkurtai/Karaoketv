@@ -46,8 +46,10 @@ onmessage = async e => {
     } else if (m.type === 'salign') {
       // sözler sırasıyla Whisper'a verilir; şarkıda parça parça ilerlenip her satırın saniyesi bulunur
       const t0 = performance.now(), logs = [];
+      // m.resume: başka bir telefonun (ya da sayfanın önceki açılışının) bitirdiği son parça; oradan sürer.
+      // Her parçanın başında durum TV'ye yazılsın diye sayfaya verilir.
       const lines = await sequentialAlign(asr, m.voc, m.lines, m.db, m.onsets,
-        s => logs.push(s), f => postMessage({ type: 'progress', frac: f }), m.lang || 'tr');
+        s => logs.push(s), f => postMessage({ type: 'progress', frac: f }), m.lang || 'tr', m.resume || null, ck => postMessage({ type: 'ckpt', ck }));
       postMessage({ type: 'aligned', lines, logs, ms: performance.now() - t0 });
     } else if (m.type === 'run') {
       const t0 = performance.now();
@@ -202,7 +204,8 @@ function sungPhrases(db) {
  * voc: 16 kHz vokal, lines: söz satırları [[dosyaMs, metin]] (sırayla), db: 50 ms vokal enerjisi, onsets: cümle başları.
  * Dönüş: [[ms, metin, sözdeki sırası, olasılık, nasıl]]  nasıl: 'h' duyuldu, 'a' arada (duyulmadı, sırası belli)
  */
-async function sequentialAlign(asr, voc, lines, db, onsets, log = () => { }, prog = () => { }, lang = 'tr') {
+// resume: bir başka telefonun yarıda kalan işi (onCheckpoint ile verdiği son durum) — oradan sürer.
+async function sequentialAlign(asr, voc, lines, db, onsets, log = () => { }, prog = () => { }, lang = 'tr', resume = null, onCheckpoint = null) {
   const heads = asr.model.generation_config?.alignment_heads || asr.model.config.alignment_heads;
   const dur = voc.length / 16000;
   const cut = (a, b) => voc.slice(Math.max(0, Math.round(a * 16000)), Math.min(voc.length, Math.round(b * 16000)));
@@ -279,7 +282,15 @@ async function sequentialAlign(asr, voc, lines, db, onsets, log = () => { }, pro
   const out = [];
   let p = 0, tc = ph.length ? Math.max(0, ph[0][0] - 0.5) : 0, guard = 0;
   let ctx = null;            // son kabul edilen satır: { text, t }
-  while (tc < dur - 1 && guard++ < 400) {
+  if (resume) {
+    for (const o of resume.out) out.push(o.slice());
+    p = resume.p; tc = resume.tc; ctx = resume.ctx ? { ...resume.ctx } : null; guard = resume.guard || 0;
+    log(`(${tc.toFixed(1)} sn'den, ${p}. satırdan devam: ${out.length} satır hazırdı)`);
+  }
+  while (tc < dur - 1 && guard < 400) {
+    // her pencerenin başında durum: iş başka telefona geçerse buradan sürer
+    if (onCheckpoint) onCheckpoint({ out: out.map(o => o.slice()), p, tc, ctx: ctx ? { ...ctx } : null, guard, n, frac: Math.min(1, tc / dur) });
+    guard++;
     const nextPh = ph.find(x => x[1] > tc + 0.2);
     if (!nextPh) break;
     if (!ctx && nextPh[0] > tc + 1) tc = Math.max(tc, nextPh[0] - 0.5);
