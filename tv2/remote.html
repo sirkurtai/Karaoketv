@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="tr" data-api="8">
+<html lang="tr" data-api="9">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -111,6 +111,11 @@
   .who-list button { display:flex; flex-direction:column; align-items:center; gap:5px; padding:9px 4px; font-size:13px; font-weight:600; }
   .who-list button.on { outline:2px solid var(--acc); }
   .who-list img { width:50px; height:50px; border-radius:50%; object-fit:cover; background:linear-gradient(135deg,#18e0ff,#ffc21a); }
+  .pp { display:flex; align-items:center; gap:10px; padding:8px 0; border-top:1px solid var(--line); }
+  .pp:first-child { border-top:none; }
+  .pp img, .pp .ph { width:46px; height:46px; border-radius:50%; object-fit:cover; flex:none; background:linear-gradient(135deg,#18e0ff,#ffc21a); display:flex; align-items:center; justify-content:center; font-size:20px; color:#02121a; }
+  .pp .nm { flex:1; min-width:0; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pp button { flex:none; padding:8px 11px; }
   .who-list .ph { width:50px; height:50px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:22px; background:linear-gradient(135deg,#18e0ff,#ffc21a); color:#02121a; }
   .crown { font-size:12px; background:var(--acc); color:#1a1000; border-radius:10px; padding:2px 8px; font-weight:700; }
   .locked .ctl { opacity:.35; pointer-events:none; }
@@ -273,6 +278,12 @@
     <div id="queue"></div>
   </div>
   <div class="row ctlStop" style="margin-bottom:12px"><button onclick="cmd('stop')">⏹ Çalan şarkıyı durdur</button></div>
+  <div class="card hidden" id="peopleCard">
+    <div class="sec"><span>👥 Kişiler</span><span onclick="loadPeople()" style="color:var(--acc2)">Yenile</span></div>
+    <div class="info" style="text-align:left;margin:-2px 0 8px">QR ile gelenler. Fotoğrafa dokun: değiştir • ✏️ adı değiştir • 🗑 sil</div>
+    <div id="people"></div>
+    <input type="file" id="pplPhotoIn" accept="image/*" class="hidden">
+  </div>
 </div>
 
 <div id="pageLyrics" class="hidden">
@@ -355,6 +366,7 @@ function tab(t) {
   curTab = t; lastIdx = -2;
   if (t === 'L' && state) renderLyrics(state);
   if (t === 'A') loadLib();
+  if (t === 'Q') loadPeople();
 }
 
 async function cmd(c, v, extra) {
@@ -430,6 +442,7 @@ function render(s) {
   $('lyrBtn').classList.toggle('main', !!s.lyricsOn);
   $('offs').textContent = (s.lyricsOffset > 0 ? '+' : '') + (s.lyricsOffset / 1000).toFixed(1) + 's';
   renderCue(s);
+  if (curTab === 'Q' && !!(s.me && s.me.admin) !== pplAdmin) { pplAdmin = !!(s.me && s.me.admin); loadPeople(); }
   renderLyrics(s);
   renderExtras(s);
   renderVideo(s);
@@ -475,7 +488,7 @@ function renderCue(s) {
   const mineToSing = !me.admin && (sameName(singer, singerName()) || (cur.mine && !singer));
   let info, ok = false;
   if (s.status === 'error') info = '⚠ ' + (s.message || 'Şarkı açılamadı');
-  else if (notReady) info = s.unpacking ? '⏳ Şarkı arşivden açılıyor…' : '⏳ Şarkı hazırlanıyor…';
+  else if (notReady) info = s.unpacking ? '⏳ Şarkı arşivden açılıyor' + (s.unpackP ? ' %' + s.unpackP : '…') : '⏳ Şarkı hazırlanıyor…';
   else if (pending) info = '⏳ Sözler hazırlanıyor' + (cur.lp ? ' %' + cur.lp : '…') + ' — bitince başlatılabilir';
   else if (s.singerReady) { info = '✓ ' + (singer ? singer + ' hazır' : 'Söyleyecek kişi hazır'); ok = true; }
   else if (me.admin) info = singer ? '🎤 ' + singer + ' hazır olunca ▶ Başlat\'a bas' : 'Söyleyecek kişi hazır olunca ▶ Başlat\'a bas';
@@ -1059,6 +1072,54 @@ async function libDel(i) {
 
 // ---- söyleyen: QR ile bağlananların adları ve fotoğrafları ----
 let whoIdx = null, whoId = '';
+// ---- the manager edits the people (names and photos of those who joined with the QR code) ----
+let pplFor = null, pplAdmin = null;
+async function loadPeople() {
+  const admin = !!(state && state.me && state.me.admin);
+  $('peopleCard').classList.toggle('hidden', !admin);
+  if (!admin) return;
+  try {
+    const j = await api('/api/people', {});
+    const pv = (state && state.photoVersion) || 0;
+    $('people').innerHTML = (j.people || []).map(p => `<div class="pp" data-n="${esc(p.name)}">
+        ${p.photo ? `<img data-a="photo" src="/api/photo?singer=${encodeURIComponent(p.name)}&v=${pv}" alt="" onerror="this.removeAttribute('src')">` : `<span class="ph" data-a="photo">${esc(p.name.slice(0, 1).toLocaleUpperCase('tr'))}</span>`}
+        <span class="nm">${esc(p.name)}</span>
+        <button data-a="ren">✏️</button><button data-a="del" class="pink">🗑</button></div>`).join('')
+      || '<div class="info" style="text-align:left">Henüz kimse yok.</div>';
+  } catch (e) { $('people').innerHTML = '<div class="info">Liste alınamadı</div>'; }
+}
+$('people').addEventListener('click', async e => {
+  const a = e.target.closest('[data-a]'), row = e.target.closest('[data-n]');
+  if (!a || !row) return;
+  const name = row.dataset.n;
+  if (a.dataset.a === 'photo') { pplFor = name; $('pplPhotoIn').click(); return; }
+  if (a.dataset.a === 'ren') {
+    const to = (prompt('Yeni ad:', name) || '').trim();
+    if (!to || to === name) return;
+    try { await api('/api/people/rename', { from: name, to }); toast('✓ ' + to); loadPeople(); } catch (er) { toast(er.message || 'Olmadı', true); }
+    return;
+  }
+  if (a.dataset.a === 'del') {
+    if (!confirm(name + ' listeden ve fotoğrafıyla silinsin mi?')) return;
+    try { await api('/api/people/forget', { name }); toast(name + ' silindi'); loadPeople(); } catch (er) { toast(er.message || 'Olmadı', true); }
+  }
+});
+$('pplPhotoIn').addEventListener('change', async () => {
+  const file = $('pplPhotoIn').files[0], name = pplFor;
+  $('pplPhotoIn').value = '';
+  if (!file || !name) return;
+  toast('Fotoğraf gönderiliyor…');
+  try {
+    const bmp = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
+    const max = 800, sc = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const r = await fetch('/api/photo?' + new URLSearchParams({ singer: name, cid: CID }), { method: 'POST', body: c.toDataURL('image/jpeg', 0.85), headers: { 'Content-Type': 'text/plain' } });
+    if (!r.ok) throw new Error();
+    toast('✓ ' + name + ' fotoğrafı değişti'); setTimeout(loadPeople, 300);
+  } catch (e) { toast('Fotoğraf gönderilemedi', true); }
+});
+
 async function pickSinger(i, id) {
   if (!state) return;
   const song = i < 0 ? state.current : state.queue[i];
