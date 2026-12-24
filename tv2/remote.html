@@ -151,15 +151,31 @@
   .pend button { font-size:14px; padding:9px 10px; }
   .cams .item img { width:128px; height:72px; }
   .cams .on { color:#ff5a5a; font-weight:800; }
-  #camView { position:fixed; inset:0; background:#000; z-index:40; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:10px; gap:10px; }
+  /* kamera ekranı: dikeyde görüntü üstte, düğmeler altında, yakınlaştırma çubuğu en altta; yatayda düğmeler yanda */
+  #camView { position:fixed; inset:0; background:#000; z-index:40; display:flex; flex-direction:column; align-items:center;
+    padding:max(10px, env(safe-area-inset-top)) 10px calc(12px + env(safe-area-inset-bottom)); gap:12px; touch-action:none; overscroll-behavior:none; }
   #camView.hidden { display:none; }
-  #camBox { position:relative; width:100%; max-width:calc((100vh - 170px) * 16 / 9); aspect-ratio:16/9; background:#111; border-radius:10px; overflow:hidden; }
-  #camVid { width:100%; height:100%; object-fit:cover; display:block; }
-  #camVid.mirror { transform:scaleX(-1); }
+  #camBox { position:relative; width:100%; max-width:720px; aspect-ratio:16/9; flex:none; background:#111; border-radius:10px; overflow:hidden; margin-top:6vh; }
+  #camVid { width:100%; height:100%; object-fit:cover; display:block; transform-origin:50% 50%; }
+  #camSide { flex:1; width:100%; max-width:520px; display:flex; flex-direction:column; align-items:center; gap:12px; min-height:0; }
   #camState { font-size:17px; font-weight:800; text-align:center; color:#fff; }
   #camState.live { color:#ff5a5a; }
   #camHint { font-size:13px; color:var(--muted); text-align:center; min-height:16px; }
-  #camView .row { width:100%; max-width:420px; margin:0; }
+  #camView .row { width:100%; margin:0; }
+  #camTvBtn { width:100%; font-size:17px; padding:14px; }
+  #camZoomRow { width:100%; margin-top:auto; display:flex; align-items:center; gap:12px; color:#fff; font-weight:800; font-size:16px; }
+  #camZoomVal { min-width:48px; text-align:right; }
+  #camZoom { flex:1; -webkit-appearance:none; appearance:none; height:48px; background:transparent; margin:0; touch-action:none; }
+  #camZoom::-webkit-slider-runnable-track { height:16px; border-radius:8px; background:linear-gradient(90deg,#18e0ff,#ffc21a); }
+  #camZoom::-webkit-slider-thumb { -webkit-appearance:none; appearance:none; width:42px; height:42px; border-radius:50%; background:#fff; border:3px solid #ffc21a; margin-top:-13px; box-shadow:0 2px 10px rgba(0,0,0,.6); }
+  #camZoom::-moz-range-track { height:16px; border-radius:8px; background:linear-gradient(90deg,#18e0ff,#ffc21a); }
+  #camZoom::-moz-range-thumb { width:36px; height:36px; border-radius:50%; background:#fff; border:3px solid #ffc21a; }
+  @media (orientation: landscape) and (max-height: 600px) {
+    #camView { flex-direction:row; align-items:center; padding:10px max(10px, env(safe-area-inset-right)) 10px max(10px, env(safe-area-inset-left)); }
+    #camBox { width:min(calc(100vw - 300px), calc((100vh - 20px) * 16 / 9)); max-width:none; margin:0; }
+    #camSide { height:100%; justify-content:center; }
+    #camZoomRow { margin-top:8px; }
+  }
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; z-index:20; padding:24px; }
   .modal .box { background:var(--card); border-radius:18px; padding:20px; max-width:360px; width:100%; text-align:center; }
   .modal .box p { color:var(--muted); font-size:14px; line-height:1.4; }
@@ -355,10 +371,14 @@
 </div>
 
 <div id="camView" class="hidden">
-  <div id="camState">Yayın açılıyor…</div>
   <div id="camBox"><video id="camVid" autoplay muted playsinline></video></div>
-  <div id="camHint"></div>
-  <div class="row"><button onclick="camFlip()">🔄 Ön / arka kamera</button><button class="pink" onclick="camStop()">⏹ Durdur</button></div>
+  <div id="camSide">
+    <div id="camState">Yayın açılıyor…</div>
+    <div id="camHint"></div>
+    <button class="main hidden" id="camTvBtn" onclick="camToTv()">📺 Ekrana ver</button>
+    <div class="row"><button onclick="camFlip()">🔄 Ön / arka kamera</button><button class="pink" onclick="camStop()">⏹ Durdur</button></div>
+    <div id="camZoomRow"><span>🔍</span><input type="range" id="camZoom" min="1" max="5" step="0.1" value="1" oninput="camZoomTo(+this.value)"><span id="camZoomVal">1.0x</span></div>
+  </div>
 </div>
 
 <div id="pageSearch">
@@ -1470,11 +1490,23 @@ function renderCams(s) {
     : cams.map(c => `<div class="item"><img src="${c.frameAt ? '/api/stream/pic?' + new URLSearchParams({ who: c.cid, cid: CID, t: Math.floor(now / 3000) }) : ''}" alt="">
       <div class="info" style="text-align:left"><div class="t">📹 ${esc(c.name || 'İsimsiz')}${c.cid === CID ? ' (sen)' : ''}</div>
       <div class="s">${c.live ? '<span class="on">🔴 TV\'de yayında</span>' : c.selected ? '📺 Ekranda: şarkı çalınca görünür' : 'Bekliyor'}</div>
-      <div class="acts">${c.selected ? `<button onclick="camSelect('')">Ekrandan kaldır</button>` : `<button class="main" onclick="camSelect('${esc(c.cid)}')">📺 Ekrana ver</button>`}</div></div></div>`).join('');
+      <div class="acts">${c.selected ? `<button onclick="camSelect('', ${c.cid === CID ? 1 : 0})">Ekrandan kaldır</button>` : `<button class="main" onclick="camSelect('${esc(c.cid)}')">📺 Ekrana ver</button>`}</div></div></div>`).join('');
 }
-async function camSelect(who) {
-  try { render(await api('/api/stream/select', { who })); toast(who ? '📺 Yayın ekrana verildi' : 'Yayın ekrandan kaldırıldı'); }
+// back=1: yöneticinin kendi yayını kalkınca ondan önce ekrandaki yayın geri gelir
+async function camSelect(who, back) {
+  try { render(await api('/api/stream/select', back ? { who, back: 1 } : { who })); toast(who ? '📺 Yayın ekrana verildi' : 'Yayın ekrandan kaldırıldı'); }
   catch (e) { toast(e.message, true); }
+}
+// yönetici kendi yayınını kamera ekranından TV'ye verir / kaldırır
+async function camToTv() {
+  const on = !!(cam.last && cam.last.selected);
+  const b = $('camTvBtn'); b.disabled = true;
+  try {
+    render(await api('/api/stream/select', on ? { who: '', back: 1 } : { who: CID }));
+    const j = await api('/api/stream/me'); cam.last = j; camShow(j);
+    toast(on ? 'Yayının ekrandan kalktı' : '📺 Yayının ekrana verildi');
+  } catch (e) { toast(e.message, true); }
+  b.disabled = false;
 }
 async function camOpen() {
   if (cam.stream) cam.stream.getTracks().forEach(t => t.stop());
@@ -1482,9 +1514,54 @@ async function camOpen() {
     video: { facingMode: cam.facing, width: { ideal: 1280 }, height: { ideal: 720 } } });
   const v = $('camVid');
   v.srcObject = cam.stream;
-  v.classList.toggle('mirror', cam.facing === 'user');
   try { await v.play(); } catch (e) {}
+  camZoomSetup();
 }
+// ---- yakınlaştırma: telefonun kamerası izin verirse kendi yakınlaştırması (net), yoksa görüntünün ortası büyütülür ----
+cam.zoom = 1; cam.native = null; cam.zBusy = false; cam.zWant = 0;
+function camTrack() { return cam.stream && cam.stream.getVideoTracks()[0]; }
+function camZoomSetup() {
+  let caps = {};
+  try { const t = camTrack(); caps = t && t.getCapabilities ? t.getCapabilities() : {}; } catch (e) {}
+  cam.native = caps && caps.zoom && caps.zoom.max > caps.zoom.min ? caps.zoom : null;
+  camZoomTo(cam.zoom);
+}
+function camZoomTo(z) {
+  cam.zoom = Math.max(1, Math.min(5, +z || 1));
+  $('camZoom').value = cam.zoom;
+  $('camZoomVal').textContent = cam.zoom.toFixed(1) + 'x';
+  const mirror = cam.facing === 'user' ? -1 : 1;
+  const s = cam.native ? 1 : cam.zoom;
+  $('camVid').style.transform = `scale(${mirror * s}, ${s})`;
+  if (cam.native) camZoomNative();
+}
+// kameraya art arda çok istek gitmesin: en son istenen uygulanır
+async function camZoomNative() {
+  cam.zWant = cam.zoom;
+  if (cam.zBusy) return;
+  cam.zBusy = true;
+  try {
+    while (cam.native) {
+      const z = cam.zWant, t = camTrack();
+      if (!t) break;
+      try { await t.applyConstraints({ advanced: [{ zoom: Math.max(cam.native.min, Math.min(cam.native.max, z)) }] }); }
+      catch (e) { cam.native = null; camZoomTo(cam.zoom); break; }
+      if (cam.zWant === z) break;
+    }
+  } finally { cam.zBusy = false; }
+}
+// iki parmakla büyütme sayfayı değil kamerayı yakınlaştırır
+(function () {
+  const view = $('camView');
+  let pinch = null;
+  const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  view.addEventListener('touchstart', e => { if (e.touches.length === 2) pinch = { d: dist(e.touches), z: cam.zoom }; }, { passive: false });
+  view.addEventListener('touchmove', e => {
+    if (e.touches.length >= 2) { e.preventDefault(); if (pinch && pinch.d > 0) camZoomTo(pinch.z * dist(e.touches) / pinch.d); }
+  }, { passive: false });
+  view.addEventListener('touchend', e => { if (e.touches.length < 2) pinch = null; });
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach(n => view.addEventListener(n, e => e.preventDefault(), { passive: false }));
+})();
 async function camStart() {
   if (cam.on) { $('camView').classList.remove('hidden'); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.isSecureContext) {
@@ -1520,11 +1597,19 @@ async function camStop(quiet) {
   if (state) renderCams(state);
 }
 function camShow(j) {
+  const admin = !!(state && state.me && state.me.admin);
   const st = $('camState');
   st.className = j.live ? 'live' : '';
-  st.textContent = j.live ? '🔴 TV\'de yayında' : j.selected ? '📺 Ekrana verildi: şarkı çalınca TV\'de görünür' : 'Yönetici onayı bekleniyor';
+  st.textContent = j.live ? '🔴 TV\'de yayında' : j.selected ? '📺 Ekranda: şarkı çalınca TV\'de görünür'
+    : admin ? 'Yayının TV\'de değil' : 'Yönetici onayı bekleniyor';
+  // yönetici kendi yayınını buradan TV'ye verir / kaldırır (onay beklemez)
+  const b = $('camTvBtn');
+  b.classList.toggle('hidden', !admin);
+  b.textContent = j.selected ? 'Ekrandan kaldır' : '📺 Ekrana ver';
+  b.classList.toggle('main', !j.selected);
   const v = $('camVid');
-  $('camHint').textContent = v.videoHeight > v.videoWidth ? 'Daha geniş görüntü için telefonu yan çevir' : (j.selected ? '' : 'Yönetici "Ekrana ver" deyince TV\'de görünür');
+  $('camHint').textContent = v.videoHeight > v.videoWidth ? 'Daha geniş görüntü için telefonu yan çevir'
+    : (j.selected || admin ? '' : 'Yönetici "Ekrana ver" deyince TV\'de görünür');
 }
 // kameranın görünen 16:9 kısmı (önizlemedeki gibi ortadan) JPEG olarak gider
 function camFrame(w, h) {
@@ -1532,6 +1617,7 @@ function camFrame(w, h) {
   if (!vw || !vh) return Promise.resolve(null);
   let sw = vw, sh = Math.round(vw * 9 / 16);
   if (sh > vh) { sh = vh; sw = Math.round(vh * 16 / 9); }
+  if (!cam.native && cam.zoom > 1) { sw = Math.round(sw / cam.zoom); sh = Math.round(sh / cam.zoom); }   // görüntünün ortası büyütülür
   const c = cam.canvas; c.width = w; c.height = h;
   c.getContext('2d').drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, w, h);
   return new Promise(res => c.toBlob(res, 'image/jpeg', w > 600 ? 0.6 : 0.7));
