@@ -461,6 +461,10 @@ function toast(msg, err) {
 // every phone gets its own id, kept on the phone
 let CID = '';
 try { CID = localStorage.getItem('cid') || ''; } catch (e) {}
+// düz (http) sayfadan güvenli sayfaya geçen telefon aynı telefondur (adresi #from= ile gelir)
+const FROM_CID = ((location.hash || '').match(/from=([A-Za-z0-9]+)/) || [])[1] || '';
+if (!CID && FROM_CID) { CID = FROM_CID; try { localStorage.setItem('cid', CID); } catch (e) {} }
+if (FROM_CID) try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
 if (!CID) { CID = Math.random().toString(36).slice(2) + Date.now().toString(36); try { localStorage.setItem('cid', CID); } catch (e) {} }
 
 async function api(path, params) {
@@ -529,7 +533,7 @@ async function goSecure(url) {
   try {
     const c = new AbortController(); const t = setTimeout(() => c.abort(), 4000);
     const r = await fetch(url + '/api/ping', { cache: 'no-store', signal: c.signal }); clearTimeout(t);
-    if (r.ok) location.replace(url + '/');
+    if (r.ok) location.replace(url + '/#from=' + encodeURIComponent(CID));      // aynı telefon: kimliği taşınır
   } catch (e) {}
 }
 
@@ -1619,7 +1623,8 @@ function findLyrics(id) {
 }
 
 loadLib();
-poll();
+// düz (http) sayfadan buraya geçildiyse oradaki kimliğin yöneticiliği ve kaydı bu kimliğe geçer
+(FROM_CID && FROM_CID !== CID ? api('/api/me/merge', { old: FROM_CID }).catch(() => {}) : Promise.resolve()).then(poll);
 </script>
 <script type="module">
 // telefonda hazırlama (vokal ayırma, Whisper) yalnızca güvenli (https) sayfada çalışır
