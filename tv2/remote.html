@@ -199,6 +199,11 @@
     <div class="regph sm" id="regWaitPh"></div>
     <div class="regname" id="regWaitName"></div>
     <p>Kaydın yöneticiye gitti. Yönetici onaylayınca şarkı ekleyebilir, canlı yayın açabilirsin. Bu sayfayı kapatma.</p>
+    <div class="hidden" id="regWaitUpd" style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
+      <p style="margin:0 0 8px">Ortamda yönetici yok mu? TV'yi güncelle: yeni sürümde TV açılınca QR ile ilk bağlanan telefon yönetici olur.</p>
+      <button class="main" id="regWaitUpdBtn" onclick="doUpdate()" style="width:100%">⬆ TV'yi güncelle</button>
+      <div id="regWaitUpdSt" style="margin-top:6px;font-size:14px;color:var(--muted)"></div>
+    </div>
   </div>
 </div>
 
@@ -1402,6 +1407,17 @@ function renderWait(s) {
   const me = s.me || {};
   const wait = !!me.registered && !!me.waiting && !me.admin;
   $('regWait').classList.toggle('hidden', !wait);
+  // onaylayacak yönetici yoksa takılı kalmasın: TV'yi buradan güncelleyebilir
+  const u = s.update || {};
+  $('regWaitUpd').classList.toggle('hidden', !(wait && u.available));
+  if (wait && u.available) {
+    const st = u.status || '';
+    $('regWaitUpdSt').textContent = st.startsWith('downloading') ? 'TV indiriyor… ' + st.replace('downloading', '').trim()
+      : st === 'installing' ? 'TV ekranında “Install / Yükle”ye bas (TV kumandasıyla).'
+      : st === 'permission' ? 'TV ekranında bu uygulamaya izin ver (aç), sonra burada tekrar Güncelle’ye bas.'
+      : st.startsWith('error') ? 'Hata: ' + st.slice(6) : 'Yeni sürüm ' + u.latest + ' hazır';
+    $('regWaitUpdBtn').disabled = st.startsWith('downloading');
+  }
   if (!wait) { waitKey = ''; return; }
   if (waitKey === me.name) return;
   waitKey = me.name;
