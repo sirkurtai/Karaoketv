@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="tr" data-api="11">
+<html lang="tr" data-api="12">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -252,6 +252,12 @@
   <div class="info" id="updStatus" style="color:#bfe9cf"></div>
 </div>
 
+<div class="card hidden" id="usbAsk" style="border-color:rgba(255,194,26,.7)">
+  <div id="usbAskText" style="font-weight:800;font-size:16px"></div>
+  <div class="info" style="text-align:left;margin:6px 0 8px">Kullanırsan şarkılar bu USB'ye de kaydedilebilir; USB'deki şarkılar arşivde görünür.</div>
+  <div class="acts"><button class="main" onclick="usbUse(1)">💾 Kullan</button><button onclick="usbUse(0)">Hayır</button></div>
+</div>
+
 <div class="card hidden" id="pendCard">
   <div class="sec"><span>🆕 Onay bekleyen kayıtlar</span></div>
   <div class="info" style="text-align:left;margin:-2px 0 4px">Tanıdığın biriyse onayla. Onaylamadığın kişi şarkı ekleyemez, yayın açamaz.</div>
@@ -447,6 +453,7 @@
   <div class="card">
     <div class="sec"><span>📚 Şarkı arşivi</span><span id="libUsage" style="font-size:12px;color:var(--muted)"></span></div>
     <div class="info" style="text-align:left;margin:0 0 8px">Telefonda hazırlanan şarkılar TV box'ta saklanır. Buradan ekleyince hemen sıraya girer; vokal ayırma ve söz eşleştirme yeniden yapılmaz. Şarkıyı çalıp sözlere bak: doğruysa <b>✓ Senkron doğru</b>, yanlışsa <b>⚠ Sorun var</b> (rapor iner, Claude'a gönder).</div>
+    <div class="hl hidden" id="usbBox" style="margin:0 0 10px"></div>
     <input type="search" id="libQ" placeholder="Arşivde ara…" autocomplete="off" style="width:100%;margin-bottom:8px">
     <div id="lib"><div class="spin">Yükleniyor…</div></div>
     <div class="info hidden" id="space" style="text-align:left;margin:12px 0 0;font-size:12px"></div>
@@ -573,6 +580,7 @@ function render(s) {
   renderWait(s);
   renderPending(s);
   renderCams(s);
+  renderUsb(s);
   if (reg && !me.admin && curTab !== 'S') tab('S');
   if (reg && me.name && !$('singer').value) $('singer').value = me.name;
   renderMe(s);
@@ -1157,6 +1165,8 @@ async function loadLib() {
     const u = j.usage || {};
     $('libUsage').textContent = libSongs.length ? `${libSongs.length} şarkı · ${fmtMB(u.bytes || 0)} · boş ${fmtMB(u.free || 0)}` : '';
     if (u.error) toast(u.error, true);
+    usbInfo = u.usb || null; usbAway = u.away || 0;
+    renderUsbBox();
     // where OKBA's room on the box goes
     const sp = j.space;
     $('space').classList.toggle('hidden', !sp);
@@ -1175,7 +1185,7 @@ function renderLib() {
     <div class="item">
       <img src="${esc(x.thumb)}" loading="lazy" alt="">
       <div class="info">
-        <div class="t">${esc(x.title)}${badge(x.status)}</div>
+        <div class="t">${esc(x.title)}${badge(x.status)}${x.usb ? '<span class="tag" style="background:#ffc21a;color:#1a1200">💾 USB</span>' : ''}${x.moving ? '<span class="tag no">taşınıyor…</span>' : ''}</div>
         <div class="s">${x.lines ? x.lines + ' satır' : 'sözsüz'} • ${esc(fmt(x.songMs || x.duration * 1000))} • ${fmtMB(x.size)}${x.plays ? ' • ' + x.plays + ' kez çalındı' : ''}</div>
         <div class="acts">
           <button class="main" onclick="libAdd(${i},'end')">+ Sıraya</button>
@@ -1188,7 +1198,7 @@ function renderLib() {
         ${libOpen === i ? `<div class="acts">
           <button onclick="libStatus(${i},'ok')">✓ Senkron doğru</button>
           <button onclick="libProblem(${i})">⚠ Sorun var</button>
-        </div>${admin ? `<div class="acts"><button onclick="libRename(${i})">✏️ Adını değiştir</button><button onclick="libDel(${i})">🗑 Sil</button></div>` : ''}` : ''}
+        </div>${admin ? `<div class="acts"><button onclick="libRename(${i})">✏️ Adını değiştir</button><button onclick="libDel(${i})">🗑 Sil</button></div>` : ''}${admin && usbInfo && usbInfo.on && !x.moving ? `<div class="acts">${x.usb ? `<button onclick="libMove(${i},'tv')">📺 TV'ye taşı</button>` : `<button onclick="libMove(${i},'usb')">💾 USB'ye taşı</button>`}</div>` : ''}` : ''}
       </div>
     </div>`).join('');
 }
@@ -1244,6 +1254,49 @@ async function libDel(i) {
   const x = libSongs[i];
   if (!confirm('"' + x.title + '" arşivden silinsin mi?\nTekrar istenirse telefonda baştan hazırlanır.')) return;
   try { await api('/api/library/delete', { id: x.id }); toast('🗑 Silindi'); libOpen = -1; loadLib(); } catch (e) { toast(e.message, true); }
+}
+
+// ---- 2.0.24: arşiv USB bellekte de durabilir ----
+let usbInfo = null, usbAway = 0, usbN = -1, usbKey = '';
+function renderUsb(s) {
+  const u = (s.me && s.me.admin && s.usb) || null;
+  $('usbAsk').classList.toggle('hidden', !(u && u.pending));
+  if (u && u.pending) $('usbAskText').textContent = `💾 Yeni USB takıldı (${u.pending.name}, ${fmtMB(u.pending.free)} boş). Şarkılar için kullanmak ister misin?`;
+  if (!u) return;
+  if (usbN >= 0 && u.eventN !== usbN && u.event && !u.pending) toast(u.event);
+  usbN = u.eventN;
+  const key = [u.on, u.count, u.moving, u.mode].join();
+  if (key !== usbKey) { const first = !usbKey; usbKey = key; if (!first) loadLib(); }
+}
+function renderUsbBox() {
+  const admin = state && state.me && state.me.admin, u = usbInfo;
+  $('usbBox').classList.toggle('hidden', !admin || !u);
+  if (!admin || !u) return;
+  const local = libSongs.filter(x => !x.usb && !x.moving).length;
+  $('usbBox').innerHTML = u.on ? `<div><b>💾 USB: ${esc(u.name)}</b> · ${fmtMB(u.free)} boş · ${u.count} şarkı${u.moving ? ` · ${u.moving} şarkı taşınıyor…` : ''}</div>
+    <div style="margin:8px 0 4px">Yeni şarkılar nereye kaydedilsin?</div>
+    <div class="acts"><button class="${u.mode === 'auto' ? 'main' : ''}" onclick="usbMode('auto')">Otomatik</button><button class="${u.mode === 'usb' ? 'main' : ''}" onclick="usbMode('usb')">Hep USB'ye</button></div>
+    <div style="font-size:12px;color:var(--muted);margin-top:4px">${u.mode === 'usb' ? 'Bütün yeni şarkılar USB\'ye kaydedilir.' : 'TV\'ye kaydedilir; TV\'de boş yer 500 MB\'ın altına inince USB\'ye.'}</div>
+    ${local ? `<div class="acts" style="margin-top:8px"><button onclick="usbMoveAll(${local})">💾 Hepsini USB'ye taşı (${local} şarkı)</button></div>` : ''}`
+    : `<div>💾 USB takılı değil${usbAway ? ` · USB'de ${usbAway} şarkı var, takınca listede görünür` : ''}</div>` +
+      (u.unwritable ? `<div style="font-size:12px;color:var(--muted);margin-top:4px">${esc(u.unwritable)} görüldü ama bu kutu ona şarkı kaydetmeye izin vermiyor.</div>` : '');
+}
+async function usbUse(yes) {
+  try { await api(yes ? '/api/usb/use' : '/api/usb/no', {}); $('usbAsk').classList.add('hidden'); if (!yes) toast('Bu USB kullanılmayacak'); }
+  catch (e) { toast(e.message, true); }
+}
+async function usbMode(m) {
+  try { await api('/api/usb/mode', { m }); toast(m === 'usb' ? '💾 Yeni şarkılar USB\'ye kaydedilecek' : 'Otomatik: TV dolunca USB\'ye'); loadLib(); }
+  catch (e) { toast(e.message, true); }
+}
+async function usbMoveAll(n) {
+  if (!confirm(n + ' şarkı USB\'ye taşınsın mı?\nTaşınırken şarkılar çalınabilir; USB\'yi çıkarmayın.')) return;
+  try { await api('/api/library/moveall', {}); toast('💾 Şarkılar USB\'ye taşınıyor'); loadLib(); } catch (e) { toast(e.message, true); }
+}
+async function libMove(i, to) {
+  const x = libSongs[i];
+  try { await api('/api/library/move', { id: x.id, to }); toast(to === 'usb' ? '💾 USB\'ye taşınıyor' : '📺 TV\'ye taşınıyor'); libOpen = -1; loadLib(); }
+  catch (e) { toast(e.message, true); }
 }
 
 // ---- söyleyen: QR ile bağlananların adları ve fotoğrafları ----
