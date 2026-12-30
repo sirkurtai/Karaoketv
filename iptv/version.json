@@ -1,8 +1,8 @@
 {
- "versionCode": 11,
- "versionName": "1.0.11",
+ "versionCode": 13,
+ "versionName": "1.0.13",
  "url": "https://raw.githubusercontent.com/sirkurtai/Karaoketv/main/iptv/CanliTV.apk",
- "sha256": "3ea38dd6c878a44834ed93bd991b448d297bc20dba4ba1e318197012791b75f6",
- "size": 5488803,
- "notes": "Uygulama içinden güncelleme ve sağda küçük ekran."
+ "sha256": "95a0a9ac4d404d7b0861825a9e0631dbbe1bb9036199cb383eed3cdd142690b7",
+ "size": 5489351,
+ "notes": "İlk OK kanalı küçük ekranda açar, ikinci OK tam ekran yapar. Filmde ileri sarma baştan itibaren çalışır."
 }
