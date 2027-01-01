@@ -1,8 +1,8 @@
 {
- "versionCode": 16,
- "versionName": "1.0.16",
+ "versionCode": 24,
+ "versionName": "1.0.24",
  "url": "https://raw.githubusercontent.com/sirkurtai/Karaoketv/main/iptv/CanliTV.apk",
- "sha256": "12524d5082b6ad64e4c5872345d4645d27befe5c78da09407cfc5dccdd286be4",
- "size": 7265312,
- "notes": "YouTube sayfası: arama, favori videolar ve kanallar, küçük ekran ve tam ekran."
+ "sha256": "92a460f7fcff77a9a336ec7117df487542a8f5b8d7a6f30b96994d9ef682db3d",
+ "size": 7278421,
+ "notes": "Bağlantı, görüntü durmadan arkada yenilenir. Ayar değişince yayın kesilmez. Sorun olunca köşede internet hızı çıkar."
 }
